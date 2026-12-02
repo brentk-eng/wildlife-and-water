@@ -1,0 +1,29 @@
+# env files
+.env
+.env.*
+!/.env.example
+
+# dbt
+profiles.yml
+
+# local data and build output
+data/
+target/
+dbt_packages/
+logs/
+
+# local cache
+.cache/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Python and Mac clutter
+.venv/
+__pycache__/
+.DS_Store
+
+# large raw climate files
+*.nc
+*.tif
+*.tiff
