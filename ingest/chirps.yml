@@ -1,0 +1,46 @@
+# CHIRPS v3.0 monthly rainfall, as a mean over each region box.
+# No account. Each global GeoTIFF is written to a temp file and deleted
+# after the means. The citation and the public-domain note are in
+# docs/licences.md.
+# See docs/decisions/0006-chirps-regional-mean.md.
+
+# Final monthly global GeoTIFFs. Not the preliminary product, and not
+# the Africa or Latin America subsets.
+base_url: https://data.chc.ucsb.edu/products/CHIRPS/v3.0/monthly/global/tifs
+# {year} is four digits and {month} is two digits: chirps-v3.0.2020.01.tif.
+filename_pattern: chirps-v3.0.{year}.{month}.tif
+
+# Relative to the directory you run from. data/ is gitignored.
+output_dir: data/chirps
+output_filename: monthly.csv
+user_agent: wildlife-and-water/0.1 (CHIRPS monthly rainfall)
+
+# Decimal places written for precip_mm. n_cells is an integer.
+decimals: 2
+# Ocean cells are stored as this value. The GeoTIFF does not set a nodata tag.
+nodata: -9999
+
+# Socket timeout for one HTTP read, in seconds. The body is written in
+# chunks, so the timeout is between reads, not a cap on the whole file.
+request_timeout_seconds: 120
+
+# On a timeout, HTTP 429, or HTTP 5xx, sleep retry_initial_seconds and
+# double it until retry_max_seconds. Stop after retry_max_attempts,
+# including the first try. A 4xx other than 429 is not retried.
+retry_max_attempts: 4
+retry_initial_seconds: 5
+retry_max_seconds: 60
+retry_multiplier: 2
+
+# Seconds between monthly files. A skipped month does not wait.
+pause_between_downloads_seconds: 1
+
+# The final file usually appears during the following month. From the
+# latest full month, walk back at most this many months to find one.
+lookback_months: 6
+
+# python -m ingest.chirps test
+# southern-african-wetlands is the Okavango–Kwando–Linyanti–Chobe box.
+# test_months is the newest published months, not a fixed year.
+test_region: southern-african-wetlands
+test_months: 2
