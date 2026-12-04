@@ -1,0 +1,39 @@
+# GBIF occurrence download client.
+# GBIF_USER and GBIF_PASSWORD come from the environment. This file has no
+# secrets. Notifications are off, so the client does not read an email.
+# See docs/decisions/0003-gbif-download-api.md.
+
+api_base_url: https://api.gbif.org/v1
+# One zip of the interpreted occurrence table. GBIF writes it as tab-separated
+# text despite the name. The zip is kept as GBIF issued it, because the DOI
+# refers to that file.
+format: SIMPLE_CSV
+# Relative to the directory you run from. data/ is gitignored.
+output_dir: data/gbif
+user_agent: wildlife-and-water/0.1 (GBIF occurrence download)
+
+# While a download is PREPARING, RUNNING, or SUSPENDED, wait this long before
+# the first status check, then multiply the wait until poll_max_seconds.
+# Stop with an error at poll_timeout_seconds (three hours) and leave the key
+# in a pending file so the next run continues the same request.
+poll_initial_seconds: 5
+poll_max_seconds: 60
+poll_multiplier: 2
+poll_timeout_seconds: 10800
+
+# Backfill runs one download at a time. This pause sits between them.
+# Six regions and two taxa is 12 requests, each covering the whole year range.
+pause_between_requests_seconds: 10
+
+# Page size for the dataset list on a finished download. GBIF caps this at 300.
+dataset_page_size: 100
+
+# Socket timeout for one HTTP call, in seconds. A long zip keeps streaming
+# as long as bytes arrive inside this window.
+request_timeout_seconds: 120
+
+# python -m ingest.gbif test
+# southern-african-wetlands is the Okavango–Kwando–Linyanti–Chobe box.
+test_region: southern-african-wetlands
+test_taxon: anura
+test_year: 2023
