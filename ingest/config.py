@@ -17,6 +17,10 @@ are not in that file.
 Open-Meteo rainfall settings live in ``open_meteo.yml``.
 ``load_open_meteo_config`` checks the archive URL, the ERA5 variable,
 the timezone, and the retry and rate limits. There is no API key.
+
+SPEIbase settings live in ``spei.yml``. ``load_spei_config`` checks the
+version, the file URL, the time scales, and the test slice. There is
+no API key.
 """
 
 import os
@@ -32,6 +36,7 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "regions.yml"
 DEFAULT_VOLUME_CONFIG_PATH = Path(__file__).resolve().parent / "volume.yml"
 DEFAULT_GBIF_CONFIG_PATH = Path(__file__).resolve().parent / "gbif.yml"
 DEFAULT_OPEN_METEO_CONFIG_PATH = Path(__file__).resolve().parent / "open_meteo.yml"
+DEFAULT_SPEI_CONFIG_PATH = Path(__file__).resolve().parent / "spei.yml"
 
 __all__ = [
     "BoundingBox",
@@ -40,12 +45,14 @@ __all__ = [
     "GbifConfig",
     "OpenMeteoConfig",
     "Region",
+    "SpeiConfig",
     "SpeciesGroup",
     "StudyConfig",
     "VolumeConfig",
     "load_config",
     "load_gbif_config",
     "load_open_meteo_config",
+    "load_spei_config",
     "load_volume_config",
     "relative_volume_parts",
 ]
@@ -60,6 +67,9 @@ _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _API_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 # GMT, UTC, auto, or a zoneinfo name such as America/Chicago.
 _TIMEZONE = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9_+./-]*")
+# A dataset version such as 2.11 or 2.11.0.
+_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*")
+_SCALE_PLACEHOLDER = "{scale}"
 # GBIF's dataset-list endpoint rejects a page larger than this.
 _MAX_DATASET_PAGE = 300
 
@@ -680,6 +690,182 @@ def load_open_meteo_config(path: Path | str | None = None) -> OpenMeteoConfig:
             "test_year",
         ),
     )
+
+
+@dataclass(frozen=True)
+class SpeiConfig:
+    """How to read SPEIbase. There is no API key."""
+
+    version: str
+    url_template: str
+    scale_width: int
+    scales: tuple[int, ...]
+    variable: str
+    latitude_name: str
+    longitude_name: str
+    time_name: str
+    output_dir: str
+    user_agent: str
+    request_timeout_seconds: int
+    retry_max_attempts: int
+    retry_initial_seconds: int
+    retry_max_seconds: int
+    retry_multiplier: int
+    pause_between_downloads_seconds: int
+    decimals: int
+    test_region: str
+    test_scale: int
+
+
+def load_spei_config(path: Path | str | None = None) -> SpeiConfig:
+    """Load the SPEIbase extract settings.
+
+    ``path`` defaults to ``ingest/spei.yml``. The file holds the dataset
+    version, the NetCDF URL, the time scales, and which slice ``test``
+    extracts. It does not hold an API key.
+    """
+    config_path = DEFAULT_SPEI_CONFIG_PATH if path is None else Path(path)
+    root = _read_yaml(config_path, "spei config")
+    label = "spei config"
+    scale_width = _at_most(
+        _at_least(
+            _integer(_required(root, "scale_width", label), "scale_width"),
+            1,
+            "scale_width",
+        ),
+        4,
+        "scale_width",
+    )
+    scales = _scales(_required(root, "scales", label), scale_width)
+    retry_initial = _at_least(
+        _integer(
+            _required(root, "retry_initial_seconds", label),
+            "retry_initial_seconds",
+        ),
+        1,
+        "retry_initial_seconds",
+    )
+    names = (
+        _api_token(_required(root, "variable", label), "variable"),
+        _api_token(_required(root, "latitude_name", label), "latitude_name"),
+        _api_token(_required(root, "longitude_name", label), "longitude_name"),
+        _api_token(_required(root, "time_name", label), "time_name"),
+    )
+    if len(set(names)) != len(names):
+        raise ConfigError(
+            "variable, latitude_name, longitude_name, and time_name must differ"
+        )
+    test_scale = _integer(_required(root, "test_scale", label), "test_scale")
+    if test_scale not in scales:
+        raise ConfigError(f"test_scale {test_scale} is not listed in scales")
+    return SpeiConfig(
+        version=_version(_required(root, "version", label), "version"),
+        url_template=_url_template(
+            _required(root, "url_template", label), "url_template", scale_width
+        ),
+        scale_width=scale_width,
+        scales=scales,
+        variable=names[0],
+        latitude_name=names[1],
+        longitude_name=names[2],
+        time_name=names[3],
+        output_dir=_relative_output_dir(
+            _required(root, "output_dir", label), "output_dir"
+        ),
+        user_agent=_single_line(_required(root, "user_agent", label), "user_agent"),
+        request_timeout_seconds=_at_least(
+            _integer(
+                _required(root, "request_timeout_seconds", label),
+                "request_timeout_seconds",
+            ),
+            1,
+            "request_timeout_seconds",
+        ),
+        retry_max_attempts=_at_least(
+            _integer(
+                _required(root, "retry_max_attempts", label),
+                "retry_max_attempts",
+            ),
+            1,
+            "retry_max_attempts",
+        ),
+        retry_initial_seconds=retry_initial,
+        retry_max_seconds=_at_least(
+            _integer(
+                _required(root, "retry_max_seconds", label),
+                "retry_max_seconds",
+            ),
+            retry_initial,
+            "retry_max_seconds",
+            minimum_label=f"retry_initial_seconds ({retry_initial})",
+        ),
+        retry_multiplier=_at_least(
+            _integer(
+                _required(root, "retry_multiplier", label),
+                "retry_multiplier",
+            ),
+            2,
+            "retry_multiplier",
+        ),
+        pause_between_downloads_seconds=_at_least(
+            _integer(
+                _required(root, "pause_between_downloads_seconds", label),
+                "pause_between_downloads_seconds",
+            ),
+            0,
+            "pause_between_downloads_seconds",
+        ),
+        decimals=_at_most(
+            _at_least(
+                _integer(_required(root, "decimals", label), "decimals"),
+                0,
+                "decimals",
+            ),
+            8,
+            "decimals",
+        ),
+        test_region=_slug(_required(root, "test_region", label), "test_region"),
+        test_scale=test_scale,
+    )
+
+
+def _scales(value: object, width: int) -> tuple[int, ...]:
+    raw = _sequence(value, "scales")
+    if not raw:
+        raise ConfigError("scales must list at least one time scale")
+    scales: list[int] = []
+    seen: set[int] = set()
+    limit = 10**width
+    for item in raw:
+        scale = _at_least(_integer(item, "scale"), 1, "scale")
+        if scale >= limit:
+            raise ConfigError(f"scale {scale} does not fit in scale_width {width}")
+        if scale in seen:
+            raise ConfigError(f"Duplicate scale {scale}")
+        seen.add(scale)
+        scales.append(scale)
+    return tuple(scales)
+
+
+def _version(value: object, label: str) -> str:
+    text = _text(value, label)
+    if _VERSION.fullmatch(text) is None:
+        raise ConfigError(f"{label} must be a version such as 2.11, got {text!r}")
+    return text
+
+
+def _url_template(value: object, label: str, scale_width: int) -> str:
+    text = _text(value, label)
+    if text.count(_SCALE_PLACEHOLDER) != 1:
+        raise ConfigError(
+            f"{label} must contain {_SCALE_PLACEHOLDER} exactly once, got {text!r}"
+        )
+    rest = text.replace(_SCALE_PLACEHOLDER, "")
+    if "{" in rest or "}" in rest:
+        raise ConfigError(f"{label} has a placeholder other than {_SCALE_PLACEHOLDER}")
+    sample = text.format(scale="1".zfill(scale_width))
+    _https_base(sample, label)
+    return text
 
 
 def _at_least(

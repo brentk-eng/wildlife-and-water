@@ -1,0 +1,46 @@
+# SPEIbase v2.11 monthly drought index at each region centroid.
+# No API key. Each global NetCDF is streamed to a temp file and deleted
+# after the extract. The citation and the ODbL note are in docs/licences.md.
+# See docs/decisions/0005-spei-nearest-cell.md.
+
+# CRU TS 4.09, January 1901 through December 2024.
+version: "2.11"
+# {scale} is the time scale, zero-padded to scale_width digits.
+url_template: https://spei.csic.es/spei_database_2_11/nc/spei{scale}.nc
+scale_width: 2
+# 3 is seasonal wetness. 12 is the longer drought.
+scales:
+  - 3
+  - 12
+
+variable: spei
+latitude_name: lat
+longitude_name: lon
+time_name: time
+
+# Relative to the directory you run from. data/ is gitignored.
+output_dir: data/spei
+user_agent: wildlife-and-water/0.1 (SPEIbase extract)
+
+# Decimal places written for a finite SPEI value. Fill stays blank.
+decimals: 4
+
+# Socket timeout for one HTTP read, in seconds. The body is written in
+# chunks, so the timeout is between reads, not a cap on the whole file.
+request_timeout_seconds: 120
+
+# On a timeout, HTTP 429, or HTTP 5xx, sleep retry_initial_seconds and
+# double it until retry_max_seconds. Stop after retry_max_attempts,
+# including the first try. A 4xx other than 429 is not retried.
+retry_max_attempts: 4
+retry_initial_seconds: 5
+retry_max_seconds: 60
+retry_multiplier: 2
+
+# Seconds between scale files. A skipped scale does not wait.
+pause_between_downloads_seconds: 2
+
+# python -m ingest.spei test
+# southern-african-wetlands is the Okavango–Kwando–Linyanti–Chobe box.
+test_region: southern-african-wetlands
+test_scale: 3
