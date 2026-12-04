@@ -1,0 +1,53 @@
+# Bronze Delta tables, and the volume folders they are read from.
+# Create the schema in Databricks before the first run. The volume is the
+# one ingest/upload.py writes to, so the catalog and volume names match
+# ingest/volume.yml. Each source path is the folder you pass as
+# DATABRICKS_VOLUME_BASE_PATH when you upload that source.
+# Widgets on databricks/01_bronze override catalog, schema, volume_catalog,
+# volume_schema, and volume. A blank widget keeps the value here.
+# See docs/decisions/0007-bronze-skip-loaded-files.md.
+
+catalog: wildlife_water
+schema: bronze
+volume_catalog: wildlife_water
+volume_schema: ingest
+volume: landing
+# Short-lived folder for a GBIF table extracted from its zip. It is not a
+# source. The notebook removes each extract after the append.
+stage_folder: bronze-stage
+
+sources:
+  - name: gbif
+    path: gbif
+    format: csv
+    unpack_zip: true
+    suffixes:
+      - .zip
+      - .csv
+      - .tsv
+    options:
+      sep: "\t"
+      header: "true"
+  - name: open_meteo
+    path: open_meteo
+    format: json
+    suffixes:
+      - .json
+    options:
+      multiLine: "true"
+  - name: chirps
+    path: chirps
+    format: csv
+    suffixes:
+      - .csv
+    options:
+      sep: ","
+      header: "true"
+  - name: spei
+    path: spei
+    format: csv
+    suffixes:
+      - .csv
+    options:
+      sep: ","
+      header: "true"
