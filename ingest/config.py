@@ -9,10 +9,15 @@ slugs are unique.
 The Unity Catalog volume that uploads write to lives in ``volume.yml``.
 ``load_volume_config`` checks those names. A non-empty environment
 variable overrides the matching field.
+
+GBIF download settings live in ``gbif.yml``. ``load_gbif_config`` checks
+the URL, the format, the poll backoff, and the test slice. Credentials
+are not in that file.
 """
 
 import os
 import re
+import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,19 +26,31 @@ import yaml
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "regions.yml"
 DEFAULT_VOLUME_CONFIG_PATH = Path(__file__).resolve().parent / "volume.yml"
+DEFAULT_GBIF_CONFIG_PATH = Path(__file__).resolve().parent / "gbif.yml"
 
 __all__ = [
     "BoundingBox",
     "Centroid",
     "ConfigError",
+    "GbifConfig",
     "Region",
     "SpeciesGroup",
     "StudyConfig",
     "VolumeConfig",
     "load_config",
+    "load_gbif_config",
     "load_volume_config",
     "relative_volume_parts",
 ]
+
+# A download format name such as SIMPLE_CSV.
+_GBIF_FORMAT = re.compile(r"[A-Z][A-Z0-9_]*")
+# One directory segment of the local output path.
+_OUTPUT_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Region and taxon slugs. Dots are left out so a slug is a single path segment.
+_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+# GBIF's dataset-list endpoint rejects a page larger than this.
+_MAX_DATASET_PAGE = 300
 
 # Unity Catalog names: a letter or underscore, then letters, digits, underscores.
 _UC_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -399,3 +416,193 @@ def _override_base_path(environ: Mapping[str, str], current: str) -> str:
     if override is None:
         return current
     return _base_path(override, "DATABRICKS_VOLUME_BASE_PATH")
+
+
+@dataclass(frozen=True)
+class GbifConfig:
+    """How to ask GBIF for occurrences. Secrets are not stored here."""
+
+    api_base_url: str
+    format: str
+    output_dir: str
+    user_agent: str
+    poll_initial_seconds: int
+    poll_max_seconds: int
+    poll_multiplier: int
+    poll_timeout_seconds: int
+    pause_between_requests_seconds: int
+    dataset_page_size: int
+    request_timeout_seconds: int
+    test_region: str
+    test_taxon: str
+    test_year: int
+
+
+def load_gbif_config(path: Path | str | None = None) -> GbifConfig:
+    """Load the GBIF download settings.
+
+    ``path`` defaults to ``ingest/gbif.yml``. The file holds the API URL,
+    the file format, where zips are written, how long to wait between
+    status checks, and which single slice ``test`` downloads. It does not
+    hold a username or a password.
+    """
+    config_path = DEFAULT_GBIF_CONFIG_PATH if path is None else Path(path)
+    root = _read_yaml(config_path, "gbif config")
+    label = "gbif config"
+    poll_initial = _at_least(
+        _integer(
+            _required(root, "poll_initial_seconds", label),
+            "poll_initial_seconds",
+        ),
+        1,
+        "poll_initial_seconds",
+    )
+    poll_max = _at_least(
+        _integer(_required(root, "poll_max_seconds", label), "poll_max_seconds"),
+        poll_initial,
+        "poll_max_seconds",
+        minimum_label=f"poll_initial_seconds ({poll_initial})",
+    )
+    poll_timeout = _at_least(
+        _integer(
+            _required(root, "poll_timeout_seconds", label),
+            "poll_timeout_seconds",
+        ),
+        poll_initial,
+        "poll_timeout_seconds",
+        minimum_label=f"poll_initial_seconds ({poll_initial})",
+    )
+    return GbifConfig(
+        api_base_url=_https_base(
+            _required(root, "api_base_url", label), "api_base_url"
+        ),
+        format=_format_name(_required(root, "format", label), "format"),
+        output_dir=_relative_output_dir(
+            _required(root, "output_dir", label), "output_dir"
+        ),
+        user_agent=_single_line(_required(root, "user_agent", label), "user_agent"),
+        poll_initial_seconds=poll_initial,
+        poll_max_seconds=poll_max,
+        poll_multiplier=_at_least(
+            _integer(_required(root, "poll_multiplier", label), "poll_multiplier"),
+            2,
+            "poll_multiplier",
+        ),
+        poll_timeout_seconds=poll_timeout,
+        pause_between_requests_seconds=_at_least(
+            _integer(
+                _required(root, "pause_between_requests_seconds", label),
+                "pause_between_requests_seconds",
+            ),
+            0,
+            "pause_between_requests_seconds",
+        ),
+        dataset_page_size=_at_most(
+            _at_least(
+                _integer(
+                    _required(root, "dataset_page_size", label),
+                    "dataset_page_size",
+                ),
+                1,
+                "dataset_page_size",
+            ),
+            _MAX_DATASET_PAGE,
+            "dataset_page_size",
+        ),
+        request_timeout_seconds=_at_least(
+            _integer(
+                _required(root, "request_timeout_seconds", label),
+                "request_timeout_seconds",
+            ),
+            1,
+            "request_timeout_seconds",
+        ),
+        test_region=_slug(_required(root, "test_region", label), "test_region"),
+        test_taxon=_slug(_required(root, "test_taxon", label), "test_taxon"),
+        test_year=_at_least(
+            _integer(_required(root, "test_year", label), "test_year"),
+            1,
+            "test_year",
+        ),
+    )
+
+
+def _at_least(
+    value: int,
+    minimum: int,
+    label: str,
+    *,
+    minimum_label: str | None = None,
+) -> int:
+    if value < minimum:
+        floor = str(minimum) if minimum_label is None else minimum_label
+        raise ConfigError(f"{label} must be at least {floor}, got {value}")
+    return value
+
+
+def _at_most(value: int, maximum: int, label: str) -> int:
+    if value > maximum:
+        raise ConfigError(f"{label} must be at most {maximum}, got {value}")
+    return value
+
+
+def _format_name(value: object, label: str) -> str:
+    text = _text(value, label)
+    if _GBIF_FORMAT.fullmatch(text) is None:
+        raise ConfigError(
+            f"{label} must be an uppercase format name such as SIMPLE_CSV, got {text!r}"
+        )
+    return text
+
+
+def _slug(value: object, label: str) -> str:
+    text = _text(value, label)
+    if _SLUG.fullmatch(text) is None:
+        raise ConfigError(
+            f"{label} must be a slug of letters, digits, '_' and '-', got {text!r}"
+        )
+    return text
+
+
+def _single_line(value: object, label: str) -> str:
+    text = _text(value, label)
+    if any(char in text for char in "\r\n"):
+        raise ConfigError(f"{label} must be a single line")
+    return text
+
+
+def _relative_output_dir(value: object, label: str) -> str:
+    text = _text(value, label)
+    if "\\" in text:
+        raise ConfigError(f"{label} must use '/' as the separator")
+    if text.startswith("/"):
+        raise ConfigError(f"{label} must be a relative path, got {text!r}")
+    parts = tuple(text.split("/"))
+    if any(part in ("", ".", "..") for part in parts):
+        raise ConfigError(f"{label} must not contain empty, '.', or '..' segments")
+    for part in parts:
+        if _OUTPUT_SEGMENT.fullmatch(part) is None:
+            raise ConfigError(
+                f"{label} segment {part!r} may contain only letters, digits, "
+                "'.', '_', and '-'"
+            )
+    return text
+
+
+def _https_base(value: object, label: str) -> str:
+    text = _text(value, label).rstrip("/")
+    parsed = urllib.parse.urlsplit(text)
+    if (
+        parsed.scheme != "https"
+        or parsed.netloc == ""
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query != ""
+        or parsed.fragment != ""
+        or " " in text
+    ):
+        raise ConfigError(
+            f"{label} must be an https URL without a user, query, or fragment, "
+            f"got {text!r}"
+        )
+    return text

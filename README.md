@@ -14,6 +14,8 @@ Each question below is a dashboard page:
 
 ```
 ingest/regions.yml    six wetland regions, two species groups, study start year
+ingest/gbif.yml       GBIF download URL, format, poll waits, and the test slice
+ingest/gbif.py        downloads occurrences and writes a zip plus a DOI manifest
 ingest/volume.yml     Unity Catalog catalog, schema, volume, and folder
 ingest/config.py      loads those files into typed objects and validates them
 ingest/upload.py      uploads a local file or a small directory to the volume
@@ -21,20 +23,25 @@ fixtures/sample/plumbing_smoke.csv
                       a test file for the upload, not study data
 tests/test_config.py  loader tests, including bad boxes and duplicate slugs
 tests/test_upload.py  upload tests; the Databricks client is mocked
+tests/test_gbif.py    download tests; GBIF HTTP is mocked
 pyproject.toml        Python 3.11+ metadata, ruff, and pytest
 .github/workflows/ci.yml
 .github/workflows/plumbing.yml
 docs/decisions/0001-config-driven-regions.md
 docs/decisions/0002-upload-via-files-api.md
+docs/decisions/0003-gbif-download-api.md
 ```
 
 Regions, taxon keys, and the start year are not hardcoded in Python. The
 loader reads `ingest/regions.yml` unless you pass another path. The volume
 the uploader writes to is `ingest/volume.yml`. Change the names in that
 file, or override them with the environment variables in `.env.example`.
-Why the boxes live in config is written up in
+The GBIF client reads `ingest/gbif.yml` for the URL, the format, and how
+long to wait. Why the boxes live in config is written up in
 `docs/decisions/0001-config-driven-regions.md`. Why the upload uses the SDK
-Files API is `docs/decisions/0002-upload-via-files-api.md`.
+Files API is `docs/decisions/0002-upload-via-files-api.md`. Why the download
+uses the occurrence download API is
+`docs/decisions/0003-gbif-download-api.md`.
 
 ## Run checks locally
 
@@ -132,3 +139,97 @@ To upload every file in a folder:
 ```bash
 python -m ingest.upload fixtures/sample
 ```
+
+## GBIF ingest
+
+This step downloads occurrence records from GBIF into `data/gbif/`. The
+files stay on the machine that runs the command. Nothing here uploads them
+to the volume, and nothing here runs on a schedule.
+
+GBIF's occurrence search stops paging once `offset + limit` passes 100,001
+records. The client uses the download API instead, which builds a zip in
+the background and assigns it a DOI. The reason is written up in
+`docs/decisions/0003-gbif-download-api.md`.
+
+The zip format is `SIMPLE_CSV` (`ingest/gbif.yml`). It is the interpreted
+occurrence table, with coordinates, date, taxon, dataset, basis of record,
+and the record licence. GBIF writes that table as tab-separated text inside
+the zip. The file is kept as GBIF issued it, because the DOI refers to that
+zip.
+
+### What you need
+
+Create a free account at gbif.org. The download API signs in with the
+username and the password of that account. The username is not your email.
+
+Copy the names from `.env.example` into `.env` and fill in the two GBIF
+values. The names are:
+
+- `GBIF_USER`
+- `GBIF_PASSWORD`
+
+The client does not send a notification email, so there is no email
+variable to set. Do not commit `.env`.
+
+### Test download
+
+From the repo root, with the virtualenv from "Run checks locally":
+
+```bash
+set -a
+source .env
+set +a
+python -m ingest.gbif test
+```
+
+`test` reads one slice from `ingest/gbif.yml`: the Okavango box
+(`southern-african-wetlands`), Anura (taxonKey 952), and the year 2023.
+That is one GBIF request. When it finishes, the files are:
+
+```
+data/gbif/southern-african-wetlands/anura/2023-2023.zip
+data/gbif/southern-african-wetlands/anura/2023-2023.manifest.json
+```
+
+`data/` is listed in `.gitignore`. The manifest holds the download key, the
+DOI, the citation sentence, and each source dataset's title, DOI, and
+citation. Cite the DOI in the manifest (`doi` and `citation`) whenever the
+download is used.
+
+Run the same command again. The zip is already there, so the client does
+not ask GBIF for another one and does not write a second file.
+
+### Full backfill
+
+```bash
+python -m ingest.gbif backfill
+```
+
+`backfill` is every region and every taxon in `ingest/regions.yml`, from
+the study start year (2015) through the latest full calendar year. The end
+year is the year before the day you run the command, so the year still in
+progress stays out of the extract.
+
+That is 6 regions × 2 taxa = 12 downloads. Each download covers the whole
+year range, so the backfill stays at 12 requests. They run one at a time.
+While fewer than 100 downloads are incomplete on the platform, GBIF allows
+one user three of them. One request in flight stays inside that cap.
+`pause_between_requests_seconds` in `ingest/gbif.yml` is the gap between
+requests. The status check starts at `poll_initial_seconds` and doubles
+until `poll_max_seconds`. A download that is still running at
+`poll_timeout_seconds` stops this command and leaves a `.pending.json`
+beside the path. The next run continues that same GBIF request instead of
+asking for a new DOI.
+
+A request that fails leaves no zip. Delete a finished zip if you want a
+fresh download. That new download gets a new DOI. Write the new DOI into
+anything that cited the old one.
+
+### Licence
+
+Each record keeps the licence of the dataset that published it. GBIF
+datasets use CC0, CC BY, or CC BY-NC. The licence is a column in the
+downloaded table. CC BY-NC records are not for commercial use. The download
+as a whole has its own DOI, and that DOI has to be cited. The manifest
+stores the citation GBIF returned for the download and the citation for
+each dataset in it.
