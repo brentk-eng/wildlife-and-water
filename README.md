@@ -18,6 +18,8 @@ ingest/gbif.yml       GBIF download URL, format, poll waits, and the test slice
 ingest/gbif.py        downloads occurrences and writes a zip plus a DOI manifest
 ingest/open_meteo.yml Open-Meteo archive URL, ERA5 variable, timezone, rate limits
 ingest/open_meteo.py  daily precipitation at each region centroid, one year at a time
+ingest/spei.yml       SPEIbase version, file URL, scales, and the test slice
+ingest/spei.py        monthly SPEI at each region centroid
 ingest/volume.yml     Unity Catalog catalog, schema, volume, and folder
 ingest/config.py      loads those files into typed objects and validates them
 ingest/upload.py      uploads a local file or a small directory to the volume
@@ -28,6 +30,7 @@ tests/test_upload.py  upload tests; the Databricks client is mocked
 tests/test_gbif.py    download tests; GBIF HTTP is mocked
 tests/test_open_meteo.py
                       rainfall tests; Open-Meteo HTTP is mocked
+tests/test_spei.py    drought tests; SPEI HTTP is mocked, NetCDF is synthetic
 pyproject.toml        Python 3.11+ metadata, ruff, and pytest
 .github/workflows/ci.yml
 .github/workflows/plumbing.yml
@@ -35,6 +38,8 @@ docs/decisions/0001-config-driven-regions.md
 docs/decisions/0002-upload-via-files-api.md
 docs/decisions/0003-gbif-download-api.md
 docs/decisions/0004-centroid-points-per-year.md
+docs/decisions/0005-spei-nearest-cell.md
+docs/licences.md      SPEI, GBIF, and Open-Meteo credits
 ```
 
 Regions, taxon keys, and the start year are not hardcoded in Python. The
@@ -43,13 +48,17 @@ the uploader writes to is `ingest/volume.yml`. Change the names in that
 file, or override them with the environment variables in `.env.example`.
 The GBIF client reads `ingest/gbif.yml` for the URL, the format, and how
 long to wait. The rainfall client reads `ingest/open_meteo.yml` for the
-archive URL, the ERA5 variable, the timezone, and the rate limits. Why
-the boxes live in config is written up in
+archive URL, the ERA5 variable, the timezone, and the rate limits. The
+drought client reads `ingest/spei.yml` for the SPEIbase URL and the time
+scales. Why the boxes live in config is written up in
 `docs/decisions/0001-config-driven-regions.md`. Why the upload uses the SDK
 Files API is `docs/decisions/0002-upload-via-files-api.md`. Why the download
 uses the occurrence download API is
 `docs/decisions/0003-gbif-download-api.md`. Why rainfall is the centroid,
 one year at a time, is `docs/decisions/0004-centroid-points-per-year.md`.
+Why SPEI is the nearest cell, and why the NetCDF is deleted, is
+`docs/decisions/0005-spei-nearest-cell.md`. The citations are in
+`docs/licences.md`.
 
 ## Run checks locally
 
@@ -247,7 +256,7 @@ each dataset in it.
 This step downloads ERA5 daily precipitation for each region centroid
 into `data/open_meteo/`. The files stay on the machine that runs the
 command. Nothing here uploads them, and nothing here runs on a schedule.
-SPEI and CHIRPS are later steps. The 1991-2020 normal, which the rainfall
+CHIRPS is a later step. The 1991-2020 normal, which the rainfall
 anomaly will need, is not requested here.
 
 The series is one point, not the average of the wetland box. Open-Meteo's
@@ -355,3 +364,86 @@ text is copied into every file from `ingest/open_meteo.yml`:
 
 Put that credit next to any figure drawn from these files. The daily
 values are the grid cell at the centroid, not the mean of the wetland.
+
+## SPEI ingest
+
+This step downloads SPEIbase v2.11 and writes a monthly drought series
+for each region centroid into `data/spei/`. SPEI-03 is the seasonal
+scale. SPEI-12 is the longer drought. The files on the server are global
+NetCDF, about 381 MB each. The client streams each one to a temporary
+file, reads the nearest grid cell to the centroid, writes a CSV, and
+deletes the NetCDF. Nothing here creates a table, and nothing here runs
+on a schedule.
+
+The point is the centroid in `ingest/regions.yml`, the same point as the
+rainfall series. It is not the average of the wetland box. The grid is
+0.5 degree. When two cells are the same distance away, the more southern
+or more western cell is used. A fill value or a non-finite value is an
+empty `spei` field, not a zero. Months before the study start year are
+left out. The reason is written up in
+`docs/decisions/0005-spei-nearest-cell.md`.
+
+There is no API key. The URL, the scales, and the test slice are
+`ingest/spei.yml`. The licence is the Open Database License 1.0. The
+citation and the share-alike note for a published extract are in
+`docs/licences.md`.
+
+The published v2.11 files are the ones this step downloads. The SPEIbase
+code repository says versions 2.6 through 2.12 converted potential
+evapotranspiration from a daily rate to a monthly total incorrectly, and
+that a corrected dataset will be published separately. Switching to that
+file is a change to the URL in the config.
+
+### Test extract
+
+From the repo root, with the virtualenv from "Run checks locally":
+
+```bash
+python -m ingest.spei test
+```
+
+`test` reads one slice from `ingest/spei.yml`: the Okavango box
+(`southern-african-wetlands`) and SPEI-03. That still downloads the
+global SPEI-03 file, then keeps one region. When it finishes, the file is:
+
+```
+data/spei/southern-african-wetlands/spei03.csv
+```
+
+`data/` is listed in `.gitignore`, and so is `*.nc`. The CSV columns are
+`region`, `month`, `scale`, and `spei`. `month` is `YYYY-MM`. `scale` is
+`3` or `12`. Run the same command again. The CSV is already there, so
+the client does not download the NetCDF again.
+
+### Full extract
+
+```bash
+python -m ingest.spei backfill
+```
+
+`backfill` is every region in `ingest/regions.yml` and every scale in
+`ingest/spei.yml`, from the study start year (2015) through the last
+month in the file. SPEIbase v2.11 runs from January 1901 through
+December 2024, so the extract is January 2015 through December 2024.
+
+That is two downloads, one per scale. Each download is read once, for
+every region that does not already have a CSV. The NetCDF is deleted
+before the next scale starts. A second run downloads nothing.
+
+Add `--force` to replace the CSVs. Delete a CSV, or pass `--force`,
+after changing the start year or the SPEIbase URL.
+
+### Upload the CSV
+
+The extract is small enough for the uploader in `ingest/upload.py`. The
+NetCDF is already gone, and that uploader refuses a file over 5 MiB, so
+the raw NetCDF cannot go through it. To put the CSVs in the volume, set
+the folder and run the same command as the plumbing check:
+
+```bash
+DATABRICKS_VOLUME_BASE_PATH=spei python -m ingest.upload data/spei
+```
+
+That needs the Databricks host and token from the setup section above.
+A second run skips files that are already in the volume. This does not
+create a table.
