@@ -16,6 +16,8 @@ Each question below is a dashboard page:
 ingest/regions.yml    six wetland regions, two species groups, study start year
 ingest/gbif.yml       GBIF download URL, format, poll waits, and the test slice
 ingest/gbif.py        downloads occurrences and writes a zip plus a DOI manifest
+ingest/open_meteo.yml Open-Meteo archive URL, ERA5 variable, timezone, rate limits
+ingest/open_meteo.py  daily precipitation at each region centroid, one year at a time
 ingest/volume.yml     Unity Catalog catalog, schema, volume, and folder
 ingest/config.py      loads those files into typed objects and validates them
 ingest/upload.py      uploads a local file or a small directory to the volume
@@ -24,12 +26,15 @@ fixtures/sample/plumbing_smoke.csv
 tests/test_config.py  loader tests, including bad boxes and duplicate slugs
 tests/test_upload.py  upload tests; the Databricks client is mocked
 tests/test_gbif.py    download tests; GBIF HTTP is mocked
+tests/test_open_meteo.py
+                      rainfall tests; Open-Meteo HTTP is mocked
 pyproject.toml        Python 3.11+ metadata, ruff, and pytest
 .github/workflows/ci.yml
 .github/workflows/plumbing.yml
 docs/decisions/0001-config-driven-regions.md
 docs/decisions/0002-upload-via-files-api.md
 docs/decisions/0003-gbif-download-api.md
+docs/decisions/0004-centroid-points-per-year.md
 ```
 
 Regions, taxon keys, and the start year are not hardcoded in Python. The
@@ -37,11 +42,14 @@ loader reads `ingest/regions.yml` unless you pass another path. The volume
 the uploader writes to is `ingest/volume.yml`. Change the names in that
 file, or override them with the environment variables in `.env.example`.
 The GBIF client reads `ingest/gbif.yml` for the URL, the format, and how
-long to wait. Why the boxes live in config is written up in
+long to wait. The rainfall client reads `ingest/open_meteo.yml` for the
+archive URL, the ERA5 variable, the timezone, and the rate limits. Why
+the boxes live in config is written up in
 `docs/decisions/0001-config-driven-regions.md`. Why the upload uses the SDK
 Files API is `docs/decisions/0002-upload-via-files-api.md`. Why the download
 uses the occurrence download API is
-`docs/decisions/0003-gbif-download-api.md`.
+`docs/decisions/0003-gbif-download-api.md`. Why rainfall is the centroid,
+one year at a time, is `docs/decisions/0004-centroid-points-per-year.md`.
 
 ## Run checks locally
 
@@ -233,3 +241,117 @@ downloaded table. CC BY-NC records are not for commercial use. The download
 as a whole has its own DOI, and that DOI has to be cited. The manifest
 stores the citation GBIF returned for the download and the citation for
 each dataset in it.
+
+## Rainfall ingest
+
+This step downloads ERA5 daily precipitation for each region centroid
+into `data/open_meteo/`. The files stay on the machine that runs the
+command. Nothing here uploads them, and nothing here runs on a schedule.
+SPEI and CHIRPS are later steps. The 1991-2020 normal, which the rainfall
+anomaly will need, is not requested here.
+
+The series is one point, not the average of the wetland box. Open-Meteo's
+archive API returns a point, and ERA5's grid is about 25 km, while the
+boxes are much larger. The point is the centroid in `ingest/regions.yml`.
+Each request is one region and one calendar year, so a finished year can
+be skipped and the open year can be fetched again. The reason is written
+up in `docs/decisions/0004-centroid-points-per-year.md`.
+
+The variable is `precipitation_sum`, the model is `era5`, and the
+timezone is GMT, all set in `ingest/open_meteo.yml`. GMT makes a date
+the same UTC day in every region. There is no API key. The free tier is
+non-commercial.
+
+### Test download
+
+From the repo root, with the virtualenv from "Run checks locally":
+
+```bash
+python -m ingest.open_meteo test
+```
+
+`test` reads one slice from `ingest/open_meteo.yml`: the Okavango box
+(`southern-african-wetlands`) and the year 2023. That is one request.
+2023 is a finished year, so the file has one row per day (365 rows).
+When it finishes, the file is:
+
+```
+data/open_meteo/southern-african-wetlands/2023.json
+```
+
+`data/` is listed in `.gitignore`. Run the same command again. The file
+already ends on 31 December, so the client does not call Open-Meteo and
+does not write a second file.
+
+### Full backfill
+
+```bash
+python -m ingest.open_meteo backfill
+```
+
+`backfill` is every region in `ingest/regions.yml`, from the study start
+year (2015) through the end of the latest full month. On 4 December 2026
+that window is 1 January 2015 through 30 November 2026. Years 2015-2025
+are whole calendar years. 2026 stops at 30 November, because December is
+not over.
+
+That is 6 regions × 12 years = 72 requests. They run one at a time, with
+`pause_between_requests_seconds` (one second) between them.
+
+Open-Meteo counts a long request as several calls. For one location and
+one variable the weight is `max(1, days / 14 / 10)`. A request shorter
+than 140 days still counts as 1. Every window in this backfill is longer
+than that, so the floor does not change the total. Day counts from 2015
+through November 2026 sum to 4,352 per region (eight 365-day years, three
+366-day years, and 334 days in 2026). The backfill is:
+
+`4,352 × 6 / 140 = 26,112 / 140`
+
+which is 186.51 calls. The free caps, set in `ingest/open_meteo.yml`, are
+600 calls per minute, 5,000 per hour, and 10,000 per day. 186.51 is under
+all three. The one-second pause keeps the run near 60 requests a minute,
+about 156 weighted calls a minute. A run that would pass a cap stops
+before any request. The client does not spread a run across hours.
+
+On HTTP 429 or 5xx the client sleeps `retry_initial_seconds` (2 seconds)
+and doubles the wait up to `retry_max_seconds`, for `retry_max_attempts`
+tries including the first. A `Retry-After` header on a 429 is used when
+it asks for longer, and it is capped at `retry_max_seconds`.
+
+A finished year is skipped when `{region}/{year}.json` exists and its
+`end_date` is 31 December of that year. The open year is always
+downloaded again, even if the file is already there. A new month extends
+the window, and ERA5's delay of about five days can leave the last days
+null until a later run fills them. Nulls are stored as null, not as zero.
+A file written while the year was still open does not block the full
+year: its `end_date` is not 31 December, so the next run replaces it.
+Running the command twice without a change in the window writes the same
+bytes. Delete a file if you want that year fetched again.
+
+### File format
+
+Each region-year is one JSON file. A row is `date` and
+`precipitation_sum`. The same file holds the unit (`mm`), the centroid
+that was requested, the ERA5 grid cell Open-Meteo returned, the model,
+the timezone, and the attribution. A CSV would repeat that credit on
+every row or need a second file, and the skip rule is one file per year.
+The series is at most 366 rows. Keys are sorted and the API's generation
+time is left out, so a second download of the same days is the same file.
+
+### Attribution
+
+Open-Meteo offers the archive under CC BY 4.0. ERA5 is the ECMWF
+reanalysis produced for the Copernicus Climate Change Service. The same
+text is copied into every file from `ingest/open_meteo.yml`:
+
+> Weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0
+> (https://creativecommons.org/licenses/by/4.0/). ERA5 is the ECMWF
+> reanalysis for the Copernicus Climate Change Service (Hersbach et al.
+> 2023, https://doi.org/10.24381/cds.adbb2d47). Daily precipitation at
+> the region centroid, taken from the grid cell the API returns.
+> Contains modified Copernicus Climate Change Service information.
+> Neither the European Commission nor ECMWF is responsible for any use
+> that may be made of the Copernicus information or data it contains.
+
+Put that credit next to any figure drawn from these files. The daily
+values are the grid cell at the centroid, not the mean of the wetland.

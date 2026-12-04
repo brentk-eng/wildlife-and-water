@@ -1,0 +1,64 @@
+# ERA5 daily precipitation at each region centroid.
+# No API key. The free tier is non-commercial.
+# See docs/decisions/0004-centroid-points-per-year.md.
+
+api_base_url: https://archive-api.open-meteo.com/v1/archive
+# One daily variable. The unit below is millimetres for the timezone's day.
+daily_variable: precipitation_sum
+# ERA5, not the best-match blend. Best match swaps in IFS for recent days.
+model: era5
+# One timezone for every region, so a date is the same UTC day everywhere.
+# Daily sums require a timezone. GMT does not observe daylight saving.
+timezone: GMT
+precipitation_unit: mm
+# Relative to the directory you run from. data/ is gitignored.
+output_dir: data/open_meteo
+user_agent: wildlife-and-water/0.1 (ERA5 precipitation ingest)
+
+# Seconds to wait between year requests. A skipped file does not wait.
+# On 4 December 2026 a full backfill is 72 requests and 186.51 weighted
+# calls. One second keeps that near 60 requests a minute.
+pause_between_requests_seconds: 1
+
+# Socket timeout for one HTTP call, in seconds.
+request_timeout_seconds: 120
+
+# On HTTP 429 or 5xx, sleep retry_initial_seconds and double it until
+# retry_max_seconds. Stop after retry_max_attempts, including the first try.
+# A Retry-After header on a 429 is used when it is longer, and it is not
+# allowed to exceed retry_max_seconds.
+retry_max_attempts: 5
+retry_initial_seconds: 2
+retry_max_seconds: 60
+retry_multiplier: 2
+
+# How Open-Meteo turns one HTTP request into several calls, for one
+# location and one variable:
+#   max(minimum_weighted_calls, days / weight_days / weight_variables)
+# On 4 December 2026, X-RateLimit-Cost was 1 for a 5-day request and
+# 2.607143 for 365 days (365 / 14 / 10).
+weight_days: 14
+weight_variables: 10
+minimum_weighted_calls: 1
+
+# Free non-commercial caps. A run that would exceed one of them stops
+# before any request. The client does not spread a run across hours.
+limit_per_minute: 600
+limit_per_hour: 5000
+limit_per_day: 10000
+
+# Copied into every file. The README carries the same credit.
+attribution: >-
+  Weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0
+  (https://creativecommons.org/licenses/by/4.0/). ERA5 is the ECMWF
+  reanalysis for the Copernicus Climate Change Service (Hersbach et al.
+  2023, https://doi.org/10.24381/cds.adbb2d47). Daily precipitation at
+  the region centroid, taken from the grid cell the API returns.
+  Contains modified Copernicus Climate Change Service information.
+  Neither the European Commission nor ECMWF is responsible for any use
+  that may be made of the Copernicus information or data it contains.
+
+# python -m ingest.open_meteo test
+# southern-african-wetlands is the Okavango–Kwando–Linyanti–Chobe box.
+test_region: southern-african-wetlands
+test_year: 2023

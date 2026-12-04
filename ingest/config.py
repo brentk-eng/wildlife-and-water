@@ -13,6 +13,10 @@ variable overrides the matching field.
 GBIF download settings live in ``gbif.yml``. ``load_gbif_config`` checks
 the URL, the format, the poll backoff, and the test slice. Credentials
 are not in that file.
+
+Open-Meteo rainfall settings live in ``open_meteo.yml``.
+``load_open_meteo_config`` checks the archive URL, the ERA5 variable,
+the timezone, and the retry and rate limits. There is no API key.
 """
 
 import os
@@ -27,18 +31,21 @@ import yaml
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "regions.yml"
 DEFAULT_VOLUME_CONFIG_PATH = Path(__file__).resolve().parent / "volume.yml"
 DEFAULT_GBIF_CONFIG_PATH = Path(__file__).resolve().parent / "gbif.yml"
+DEFAULT_OPEN_METEO_CONFIG_PATH = Path(__file__).resolve().parent / "open_meteo.yml"
 
 __all__ = [
     "BoundingBox",
     "Centroid",
     "ConfigError",
     "GbifConfig",
+    "OpenMeteoConfig",
     "Region",
     "SpeciesGroup",
     "StudyConfig",
     "VolumeConfig",
     "load_config",
     "load_gbif_config",
+    "load_open_meteo_config",
     "load_volume_config",
     "relative_volume_parts",
 ]
@@ -49,6 +56,10 @@ _GBIF_FORMAT = re.compile(r"[A-Z][A-Z0-9_]*")
 _OUTPUT_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # Region and taxon slugs. Dots are left out so a slug is a single path segment.
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+# One Open-Meteo token: era5, precipitation_sum, mm.
+_API_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+# GMT, UTC, auto, or a zoneinfo name such as America/Chicago.
+_TIMEZONE = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9_+./-]*")
 # GBIF's dataset-list endpoint rejects a page larger than this.
 _MAX_DATASET_PAGE = 300
 
@@ -527,6 +538,150 @@ def load_gbif_config(path: Path | str | None = None) -> GbifConfig:
     )
 
 
+@dataclass(frozen=True)
+class OpenMeteoConfig:
+    """How to ask Open-Meteo for ERA5 precipitation. There is no API key."""
+
+    api_base_url: str
+    daily_variable: str
+    model: str
+    timezone: str
+    precipitation_unit: str
+    output_dir: str
+    user_agent: str
+    pause_between_requests_seconds: int
+    request_timeout_seconds: int
+    retry_max_attempts: int
+    retry_initial_seconds: int
+    retry_max_seconds: int
+    retry_multiplier: int
+    weight_days: int
+    weight_variables: int
+    minimum_weighted_calls: float
+    limit_per_minute: int
+    limit_per_hour: int
+    limit_per_day: int
+    attribution: str
+    test_region: str
+    test_year: int
+
+
+def load_open_meteo_config(path: Path | str | None = None) -> OpenMeteoConfig:
+    """Load the Open-Meteo rainfall settings.
+
+    ``path`` defaults to ``ingest/open_meteo.yml``. The file holds the
+    archive URL, the daily variable, the reanalysis model, the timezone,
+    and the retry and rate limits. It does not hold an API key.
+    """
+    config_path = DEFAULT_OPEN_METEO_CONFIG_PATH if path is None else Path(path)
+    root = _read_yaml(config_path, "open-meteo config")
+    label = "open-meteo config"
+    retry_initial = _at_least(
+        _integer(
+            _required(root, "retry_initial_seconds", label),
+            "retry_initial_seconds",
+        ),
+        1,
+        "retry_initial_seconds",
+    )
+    retry_max = _at_least(
+        _integer(_required(root, "retry_max_seconds", label), "retry_max_seconds"),
+        retry_initial,
+        "retry_max_seconds",
+        minimum_label=f"retry_initial_seconds ({retry_initial})",
+    )
+    limit_per_minute = _at_least(
+        _integer(_required(root, "limit_per_minute", label), "limit_per_minute"),
+        1,
+        "limit_per_minute",
+    )
+    limit_per_hour = _at_least(
+        _integer(_required(root, "limit_per_hour", label), "limit_per_hour"),
+        limit_per_minute,
+        "limit_per_hour",
+        minimum_label=f"limit_per_minute ({limit_per_minute})",
+    )
+    limit_per_day = _at_least(
+        _integer(_required(root, "limit_per_day", label), "limit_per_day"),
+        limit_per_hour,
+        "limit_per_day",
+        minimum_label=f"limit_per_hour ({limit_per_hour})",
+    )
+    return OpenMeteoConfig(
+        api_base_url=_https_base(
+            _required(root, "api_base_url", label), "api_base_url"
+        ),
+        daily_variable=_api_token(
+            _required(root, "daily_variable", label), "daily_variable"
+        ),
+        model=_api_token(_required(root, "model", label), "model"),
+        timezone=_timezone_name(_required(root, "timezone", label), "timezone"),
+        precipitation_unit=_api_token(
+            _required(root, "precipitation_unit", label), "precipitation_unit"
+        ),
+        output_dir=_relative_output_dir(
+            _required(root, "output_dir", label), "output_dir"
+        ),
+        user_agent=_single_line(_required(root, "user_agent", label), "user_agent"),
+        pause_between_requests_seconds=_at_least(
+            _integer(
+                _required(root, "pause_between_requests_seconds", label),
+                "pause_between_requests_seconds",
+            ),
+            0,
+            "pause_between_requests_seconds",
+        ),
+        request_timeout_seconds=_at_least(
+            _integer(
+                _required(root, "request_timeout_seconds", label),
+                "request_timeout_seconds",
+            ),
+            1,
+            "request_timeout_seconds",
+        ),
+        retry_max_attempts=_at_least(
+            _integer(
+                _required(root, "retry_max_attempts", label),
+                "retry_max_attempts",
+            ),
+            1,
+            "retry_max_attempts",
+        ),
+        retry_initial_seconds=retry_initial,
+        retry_max_seconds=retry_max,
+        retry_multiplier=_at_least(
+            _integer(_required(root, "retry_multiplier", label), "retry_multiplier"),
+            2,
+            "retry_multiplier",
+        ),
+        weight_days=_at_least(
+            _integer(_required(root, "weight_days", label), "weight_days"),
+            1,
+            "weight_days",
+        ),
+        weight_variables=_at_least(
+            _integer(_required(root, "weight_variables", label), "weight_variables"),
+            1,
+            "weight_variables",
+        ),
+        minimum_weighted_calls=_at_least_number(
+            _required(root, "minimum_weighted_calls", label),
+            0,
+            "minimum_weighted_calls",
+        ),
+        limit_per_minute=limit_per_minute,
+        limit_per_hour=limit_per_hour,
+        limit_per_day=limit_per_day,
+        attribution=_single_line(_required(root, "attribution", label), "attribution"),
+        test_region=_slug(_required(root, "test_region", label), "test_region"),
+        test_year=_at_least(
+            _integer(_required(root, "test_year", label), "test_year"),
+            1,
+            "test_year",
+        ),
+    )
+
+
 def _at_least(
     value: int,
     minimum: int,
@@ -562,6 +717,29 @@ def _slug(value: object, label: str) -> str:
             f"{label} must be a slug of letters, digits, '_' and '-', got {text!r}"
         )
     return text
+
+
+def _api_token(value: object, label: str) -> str:
+    text = _text(value, label)
+    if _API_TOKEN.fullmatch(text) is None:
+        raise ConfigError(
+            f"{label} must be a token of letters, digits, '_' and '-', got {text!r}"
+        )
+    return text
+
+
+def _timezone_name(value: object, label: str) -> str:
+    text = _text(value, label)
+    if _TIMEZONE.fullmatch(text) is None:
+        raise ConfigError(f"{label} must be a time zone name such as GMT, got {text!r}")
+    return text
+
+
+def _at_least_number(value: object, minimum: float, label: str) -> float:
+    number = _number(value, label)
+    if number < minimum:
+        raise ConfigError(f"{label} must be at least {minimum}, got {number}")
+    return number
 
 
 def _single_line(value: object, label: str) -> str:
