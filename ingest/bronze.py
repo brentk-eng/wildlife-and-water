@@ -95,9 +95,7 @@ class BronzeConfig:
 class SourcePlan:
     """What one source should append on this run."""
 
-    name: str
     table: str
-    directory: str
     stage_directory: str
     pending_direct: tuple[str, ...]
     pending_zips: tuple[str, ...]
@@ -176,22 +174,6 @@ def stage_token(volume_file: str) -> str:
     """Stable short name for one source file's extract directory."""
     normalized = normalize_source_path(volume_file)
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:20]
-
-
-def repo_root_from_notebook(notebook_path: str) -> Path:
-    """Repo root for a notebook that lives in ``databricks/``.
-
-    ``notebook_path`` is the workspace path Databricks reports. It may
-    start with ``/Workspace``. The notebook file is two levels down from
-    the repo root.
-    """
-    text = notebook_path.strip()
-    if text == "":
-        raise BronzeError("Notebook path is empty.")
-    if text.startswith("/Workspace/") or text == "/Workspace":
-        text = text[len("/Workspace") :]
-    path = Path("/Workspace") / text.lstrip("/")
-    return path.parent.parent
 
 
 def reader_options(source: Source) -> tuple[tuple[str, str], ...]:
@@ -282,9 +264,7 @@ def plan_source(
         else:
             direct.append(path)
     return SourcePlan(
-        name=source.name,
         table=qualified_table(config, source),
-        directory=source_directory(config, source),
         stage_directory=stage_directory(config, source),
         pending_direct=tuple(direct),
         pending_zips=tuple(zips),

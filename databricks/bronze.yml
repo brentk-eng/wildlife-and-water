@@ -5,7 +5,6 @@
 # DATABRICKS_VOLUME_BASE_PATH when you upload that source.
 # Widgets on databricks/01_bronze override catalog, schema, volume_catalog,
 # volume_schema, and volume. A blank widget keeps the value here.
-# CHIRPS is not ingested yet. Add another source block when it is.
 # See docs/decisions/0007-bronze-skip-loaded-files.md.
 
 catalog: wildlife_water
@@ -36,6 +35,14 @@ sources:
       - .json
     options:
       multiLine: "true"
+  - name: chirps
+    path: chirps
+    format: csv
+    suffixes:
+      - .csv
+    options:
+      sep: ","
+      header: "true"
   - name: spei
     path: spei
     format: csv

@@ -20,6 +20,8 @@ ingest/open_meteo.yml Open-Meteo archive URL, ERA5 variable, timezone, rate limi
 ingest/open_meteo.py  daily precipitation at each region centroid, one year at a time
 ingest/spei.yml       SPEIbase version, file URL, scales, and the test slice
 ingest/spei.py        monthly SPEI at each region centroid
+ingest/chirps.yml     CHIRPS v3 monthly GeoTIFF URL, file name, test slice
+ingest/chirps.py      monthly rainfall mean inside each region box
 ingest/volume.yml     Unity Catalog catalog, schema, volume, and folder
 ingest/config.py      loads those files into typed objects and validates them
 ingest/upload.py      uploads a local file or a small directory to the volume
@@ -35,6 +37,7 @@ tests/test_gbif.py    download tests; GBIF HTTP is mocked
 tests/test_open_meteo.py
                       rainfall tests; Open-Meteo HTTP is mocked
 tests/test_spei.py    drought tests; SPEI HTTP is mocked, NetCDF is synthetic
+tests/test_chirps.py  rainfall-mean tests; CHIRPS HTTP is mocked, GeoTIFF is synthetic
 tests/test_bronze.py  bronze helper tests; Spark is not started
 pyproject.toml        Python 3.11+ metadata, ruff, and pytest
 .github/workflows/ci.yml
@@ -44,8 +47,9 @@ docs/decisions/0002-upload-via-files-api.md
 docs/decisions/0003-gbif-download-api.md
 docs/decisions/0004-centroid-points-per-year.md
 docs/decisions/0005-spei-nearest-cell.md
+docs/decisions/0006-chirps-regional-mean.md
 docs/decisions/0007-bronze-skip-loaded-files.md
-docs/licences.md      SPEI, GBIF, and Open-Meteo credits
+docs/licences.md      SPEI, GBIF, Open-Meteo, and CHIRPS credits
 ```
 
 Regions, taxon keys, and the start year are not hardcoded in Python. The
@@ -56,14 +60,17 @@ The GBIF client reads `ingest/gbif.yml` for the URL, the format, and how
 long to wait. The rainfall client reads `ingest/open_meteo.yml` for the
 archive URL, the ERA5 variable, the timezone, and the rate limits. The
 drought client reads `ingest/spei.yml` for the SPEIbase URL and the time
-scales. Why the boxes live in config is written up in
-`docs/decisions/0001-config-driven-regions.md`. Why the upload uses the SDK
-Files API is `docs/decisions/0002-upload-via-files-api.md`. Why the download
-uses the occurrence download API is
+scales. The CHIRPS client reads `ingest/chirps.yml` for the monthly
+GeoTIFF URL and the file name. Why the boxes live in config is written
+up in `docs/decisions/0001-config-driven-regions.md`. Why the upload uses
+the SDK Files API is `docs/decisions/0002-upload-via-files-api.md`. Why
+the download uses the occurrence download API is
 `docs/decisions/0003-gbif-download-api.md`. Why rainfall is the centroid,
 one year at a time, is `docs/decisions/0004-centroid-points-per-year.md`.
 Why SPEI is the nearest cell, and why the NetCDF is deleted, is
-`docs/decisions/0005-spei-nearest-cell.md`. Why bronze skips a file it
+`docs/decisions/0005-spei-nearest-cell.md`. Why CHIRPS is the mean of the
+box, and why the GeoTIFF is deleted, is
+`docs/decisions/0006-chirps-regional-mean.md`. Why bronze skips a file it
 has already loaded is `docs/decisions/0007-bronze-skip-loaded-files.md`.
 The citations are in `docs/licences.md`.
 
@@ -263,8 +270,8 @@ each dataset in it.
 This step downloads ERA5 daily precipitation for each region centroid
 into `data/open_meteo/`. The files stay on the machine that runs the
 command. Nothing here uploads them, and nothing here runs on a schedule.
-CHIRPS is a later step. The 1991-2020 normal, which the rainfall
-anomaly will need, is not requested here.
+The CHIRPS regional mean is a separate step, below. The 1991-2020
+normal, which the rainfall anomaly will need, is not requested here.
 
 The series is one point, not the average of the wetland box. Open-Meteo's
 archive API returns a point, and ERA5's grid is about 25 km, while the
@@ -455,6 +462,89 @@ That needs the Databricks host and token from the setup section above.
 A second run skips files that are already in the volume. This does not
 create a table. The bronze notebook below reads the folder.
 
+## CHIRPS ingest
+
+This step downloads CHIRPS v3.0 monthly rainfall and writes the mean
+inside each region box to `data/chirps/{region}/monthly.csv`. The files
+on the server are global GeoTIFFs, about 22 MB each. The client writes
+each one to a temporary file, reads the cells inside the box, writes
+the means, and deletes the GeoTIFF. Nothing here creates a table, and
+nothing here runs on a schedule.
+
+The value is the mean of the cells whose centres sit inside the
+bounding box in `ingest/regions.yml`. It is not the centroid. SPEI
+stays the nearest cell; that choice is separate. The GeoTIFF does not
+tag its missing value. Ocean cells are the `nodata` number in
+`ingest/chirps.yml`, and that number is left out of the mean and out
+of `n_cells`. A cell that only overlaps the edge of the box is left
+out. The reason is
+`docs/decisions/0006-chirps-regional-mean.md`.
+
+There is no account. The URL and the file name are `ingest/chirps.yml`.
+The data are in the public domain. The citation is in
+`docs/licences.md`. The 1991-2020 normal is not part of this step.
+
+### Test download
+
+From the repo root, with the virtualenv from "Run checks locally":
+
+```bash
+python -m ingest.chirps test
+```
+
+`test` reads `ingest/chirps.yml`: the Okavango box
+(`southern-african-wetlands`) and the newest `test_months` published
+months (two). Each month is still a global file. When it finishes, the
+file is:
+
+```
+data/chirps/southern-african-wetlands/monthly.csv
+```
+
+`data/` is listed in `.gitignore`, and so is `*.tif`. The CSV columns
+are `region`, `month`, `precip_mm`, and `n_cells`. `month` is
+`YYYY-MM`. `precip_mm` is millimetres. Run the same command again. Those
+months are already in the CSV, so the client does not download them
+again.
+
+### Full backfill
+
+```bash
+python -m ingest.chirps backfill
+```
+
+`backfill` is every region in `ingest/regions.yml`, from January of the
+study start year (2015) through the latest published month. The client
+starts at the latest full month and walks back until a file answers,
+at most `lookback_months` (six). On 4 December 2026 the newest file was
+October 2026. November returned 404. January 2015 through October 2026
+is 142 months.
+
+That is one download per month, shared by every region that does not
+already have the month. A region that already has it is not rewritten.
+About 22 MB each, so a full backfill moves about 3 GB and does not keep
+it. `pause_between_downloads_seconds` (one second) sits between files.
+A second run downloads nothing.
+
+Add `--force` to fetch the planned months again and replace those rows.
+Delete a CSV, or pass `--force`, after changing the start year or the
+CHIRPS URL.
+
+### Upload the CSV
+
+The extract is small enough for the uploader in `ingest/upload.py`.
+The GeoTIFF is already gone, and that uploader refuses a file over 5
+MiB, so the raw raster cannot go through it. To put the CSVs in the
+volume, set the folder and run the same command as the plumbing check:
+
+```bash
+DATABRICKS_VOLUME_BASE_PATH=chirps python -m ingest.upload data/chirps
+```
+
+That needs the Databricks host and token from the setup section above.
+A second run skips files that are already in the volume. This does not
+create a table. The bronze notebook below reads the folder.
+
 ## Bronze tables
 
 This step reads the files already in the volume and appends them to
@@ -482,6 +572,7 @@ From the machine that has the downloads, with `DATABRICKS_HOST` and
 ```bash
 DATABRICKS_VOLUME_BASE_PATH=spei python -m ingest.upload data/spei
 DATABRICKS_VOLUME_BASE_PATH=open_meteo python -m ingest.upload data/open_meteo
+DATABRICKS_VOLUME_BASE_PATH=chirps python -m ingest.upload data/chirps
 DATABRICKS_VOLUME_BASE_PATH=gbif python -m ingest.upload data/gbif
 ```
 
@@ -490,7 +581,7 @@ The uploader skips a file that is already there. It refuses a file over
 The GBIF folder also holds a manifest JSON and, while a download is still
 running, a pending JSON. Bronze does not load those.
 
-Open-Meteo writes JSON, not CSV. SPEI writes CSV. GBIF writes a zip; the
+Open-Meteo writes JSON. SPEI and CHIRPS write CSV. GBIF writes a zip; the
 table inside it is tab-separated. The bronze load keeps every column,
 including GBIF `license` and `datasetKey`.
 
@@ -507,10 +598,11 @@ of the repo root if the notebook cannot see `ingest/`. Leave `config_path`
 blank to use `databricks/bronze.yml`.
 
 The tables are `wildlife_water.bronze.gbif`,
-`wildlife_water.bronze.open_meteo`, and `wildlife_water.bronze.spei`.
-Each row has the file's own columns, plus `_ingested_at` and
-`_source_file`. For a CSV or a JSON file, `_source_file` is the path
-Spark read. For a GBIF zip, it is the path of the zip.
+`wildlife_water.bronze.open_meteo`, `wildlife_water.bronze.chirps`, and
+`wildlife_water.bronze.spei`. Each row has the file's own columns, plus
+`_ingested_at` and `_source_file`. For a CSV or a JSON file,
+`_source_file` is the path Spark read. For a GBIF zip, it is the path of
+the zip.
 
 Run the notebook again. Files already listed in `_source_file` are
 skipped. The tables are append-only. Uploading a new file and running

@@ -46,7 +46,7 @@ dbutils.widgets.text(
 
 
 def _candidate_root(notebook_path: str) -> Path:
-    """Same rule as ``repo_root_from_notebook``, used before that import."""
+    """Repo root when this notebook lives in ``databricks/``."""
     text = notebook_path.strip()
     if text.startswith("/Workspace/") or text == "/Workspace":
         text = text[len("/Workspace") :]

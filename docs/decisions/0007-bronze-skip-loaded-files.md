@@ -7,7 +7,8 @@ Accepted
 ## Context
 
 The volume holds the raw files: a GBIF zip of a tab-separated occurrence
-table, one Open-Meteo JSON file per region-year, and one SPEI CSV per
+table, one Open-Meteo JSON file per region-year, one CHIRPS CSV per
+region (`region`, `month`, `precip_mm`, `n_cells`), and one SPEI CSV per
 region and scale. Bronze should land each source in its own Delta table,
 with the columns as delivered, plus when the row was loaded and which
 file it came from. Cleaning, casts, and duplicates are silver.

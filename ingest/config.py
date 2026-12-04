@@ -21,6 +21,10 @@ the timezone, and the retry and rate limits. There is no API key.
 SPEIbase settings live in ``spei.yml``. ``load_spei_config`` checks the
 version, the file URL, the time scales, and the test slice. There is
 no API key.
+
+CHIRPS monthly rainfall settings live in ``chirps.yml``.
+``load_chirps_config`` checks the GeoTIFF URL, the file name pattern,
+and the test slice. There is no API key.
 """
 
 import os
@@ -37,10 +41,12 @@ DEFAULT_VOLUME_CONFIG_PATH = Path(__file__).resolve().parent / "volume.yml"
 DEFAULT_GBIF_CONFIG_PATH = Path(__file__).resolve().parent / "gbif.yml"
 DEFAULT_OPEN_METEO_CONFIG_PATH = Path(__file__).resolve().parent / "open_meteo.yml"
 DEFAULT_SPEI_CONFIG_PATH = Path(__file__).resolve().parent / "spei.yml"
+DEFAULT_CHIRPS_CONFIG_PATH = Path(__file__).resolve().parent / "chirps.yml"
 
 __all__ = [
     "BoundingBox",
     "Centroid",
+    "ChirpsConfig",
     "ConfigError",
     "GbifConfig",
     "OpenMeteoConfig",
@@ -49,6 +55,7 @@ __all__ = [
     "SpeciesGroup",
     "StudyConfig",
     "VolumeConfig",
+    "load_chirps_config",
     "load_config",
     "load_gbif_config",
     "load_open_meteo_config",
@@ -70,6 +77,8 @@ _TIMEZONE = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9_+./-]*")
 # A dataset version such as 2.11 or 2.11.0.
 _VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 _SCALE_PLACEHOLDER = "{scale}"
+_YEAR_FIELD = "{year}"
+_MONTH_FIELD = "{month}"
 # GBIF's dataset-list endpoint rejects a page larger than this.
 _MAX_DATASET_PAGE = 300
 
@@ -353,6 +362,13 @@ def _text(value: object, label: str) -> str:
     if not isinstance(value, str) or value.strip() == "":
         raise ConfigError(f"{label} must be a non-empty string")
     return value
+
+
+def _finite(value: object, label: str) -> float:
+    number = _number(value, label)
+    if number != number or abs(number) == float("inf"):
+        raise ConfigError(f"{label} must be a finite number, got {number}")
+    return number
 
 
 def _number(value: object, label: str) -> float:
@@ -829,6 +845,127 @@ def load_spei_config(path: Path | str | None = None) -> SpeiConfig:
     )
 
 
+@dataclass(frozen=True)
+class ChirpsConfig:
+    """How to read CHIRPS monthly rainfall. There is no API key."""
+
+    base_url: str
+    filename_pattern: str
+    output_dir: str
+    output_filename: str
+    user_agent: str
+    decimals: int
+    request_timeout_seconds: int
+    retry_max_attempts: int
+    retry_initial_seconds: int
+    retry_max_seconds: int
+    retry_multiplier: int
+    pause_between_downloads_seconds: int
+    lookback_months: int
+    nodata: float
+    test_region: str
+    test_months: int
+
+
+def load_chirps_config(path: Path | str | None = None) -> ChirpsConfig:
+    """Load the CHIRPS monthly rainfall settings.
+
+    ``path`` defaults to ``ingest/chirps.yml``. The file holds the
+    GeoTIFF folder, the file name pattern, and which slice ``test``
+    reads. It does not hold an API key.
+    """
+    config_path = DEFAULT_CHIRPS_CONFIG_PATH if path is None else Path(path)
+    root = _read_yaml(config_path, "chirps config")
+    label = "chirps config"
+    retry_initial = _at_least(
+        _integer(
+            _required(root, "retry_initial_seconds", label),
+            "retry_initial_seconds",
+        ),
+        1,
+        "retry_initial_seconds",
+    )
+    return ChirpsConfig(
+        base_url=_https_base(_required(root, "base_url", label), "base_url"),
+        filename_pattern=_filename_pattern(
+            _required(root, "filename_pattern", label), "filename_pattern"
+        ),
+        output_dir=_relative_output_dir(
+            _required(root, "output_dir", label), "output_dir"
+        ),
+        output_filename=_csv_name(
+            _required(root, "output_filename", label), "output_filename"
+        ),
+        user_agent=_single_line(_required(root, "user_agent", label), "user_agent"),
+        decimals=_at_most(
+            _at_least(
+                _integer(_required(root, "decimals", label), "decimals"),
+                0,
+                "decimals",
+            ),
+            8,
+            "decimals",
+        ),
+        request_timeout_seconds=_at_least(
+            _integer(
+                _required(root, "request_timeout_seconds", label),
+                "request_timeout_seconds",
+            ),
+            1,
+            "request_timeout_seconds",
+        ),
+        retry_max_attempts=_at_least(
+            _integer(
+                _required(root, "retry_max_attempts", label),
+                "retry_max_attempts",
+            ),
+            1,
+            "retry_max_attempts",
+        ),
+        retry_initial_seconds=retry_initial,
+        retry_max_seconds=_at_least(
+            _integer(
+                _required(root, "retry_max_seconds", label),
+                "retry_max_seconds",
+            ),
+            retry_initial,
+            "retry_max_seconds",
+            minimum_label=f"retry_initial_seconds ({retry_initial})",
+        ),
+        retry_multiplier=_at_least(
+            _integer(
+                _required(root, "retry_multiplier", label),
+                "retry_multiplier",
+            ),
+            2,
+            "retry_multiplier",
+        ),
+        pause_between_downloads_seconds=_at_least(
+            _integer(
+                _required(root, "pause_between_downloads_seconds", label),
+                "pause_between_downloads_seconds",
+            ),
+            0,
+            "pause_between_downloads_seconds",
+        ),
+        lookback_months=_at_least(
+            _integer(
+                _required(root, "lookback_months", label),
+                "lookback_months",
+            ),
+            1,
+            "lookback_months",
+        ),
+        nodata=_finite(_required(root, "nodata", label), "nodata"),
+        test_region=_slug(_required(root, "test_region", label), "test_region"),
+        test_months=_at_least(
+            _integer(_required(root, "test_months", label), "test_months"),
+            1,
+            "test_months",
+        ),
+    )
+
+
 def _scales(value: object, width: int) -> tuple[int, ...]:
     raw = _sequence(value, "scales")
     if not raw:
@@ -851,6 +988,42 @@ def _version(value: object, label: str) -> str:
     text = _text(value, label)
     if _VERSION.fullmatch(text) is None:
         raise ConfigError(f"{label} must be a version such as 2.11, got {text!r}")
+    return text
+
+
+def _filename_pattern(value: object, label: str) -> str:
+    text = _text(value, label)
+    if text.count(_YEAR_FIELD) != 1 or text.count(_MONTH_FIELD) != 1:
+        raise ConfigError(
+            f"{label} must contain {_YEAR_FIELD} and {_MONTH_FIELD} exactly "
+            f"once, got {text!r}"
+        )
+    rest = text.replace(_YEAR_FIELD, "").replace(_MONTH_FIELD, "")
+    if "{" in rest or "}" in rest or "/" in rest or "\\" in rest:
+        raise ConfigError(f"{label} must be a file name, not a path, got {text!r}")
+    try:
+        sample = text.format(year="2000", month="01")
+    except (IndexError, KeyError, ValueError) as exc:
+        raise ConfigError(f"{label} is not a usable file name pattern") from exc
+    if _OUTPUT_SEGMENT.fullmatch(sample) is None:
+        raise ConfigError(
+            f"{label} must build a file name of letters, digits, '.', '_' and '-'"
+        )
+    return text
+
+
+def _csv_name(value: object, label: str) -> str:
+    text = _text(value, label)
+    if (
+        "/" in text
+        or "\\" in text
+        or not text.endswith(".csv")
+        or _OUTPUT_SEGMENT.fullmatch(text) is None
+    ):
+        raise ConfigError(
+            f"{label} must be a .csv file name of letters, digits, '.', '_' and '-', "
+            f"got {text!r}"
+        )
     return text
 
 

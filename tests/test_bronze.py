@@ -17,7 +17,6 @@ from ingest.bronze import (
     plan_source,
     qualified_table,
     reader_options,
-    repo_root_from_notebook,
     source_directory,
     stage_directory,
     stage_token,
@@ -55,7 +54,7 @@ def _by_name(name: str):
     raise AssertionError(name)
 
 
-def test_shipped_config_names_three_sources() -> None:
+def test_shipped_config_names_four_sources() -> None:
     config = load_bronze_config()
 
     assert config.catalog == "wildlife_water"
@@ -67,11 +66,13 @@ def test_shipped_config_names_three_sources() -> None:
     assert [source.name for source in config.sources] == [
         "gbif",
         "open_meteo",
+        "chirps",
         "spei",
     ]
     assert [qualified_table(config, source) for source in config.sources] == [
         "wildlife_water.bronze.gbif",
         "wildlife_water.bronze.open_meteo",
+        "wildlife_water.bronze.chirps",
         "wildlife_water.bronze.spei",
     ]
 
@@ -79,6 +80,7 @@ def test_shipped_config_names_three_sources() -> None:
 def test_shipped_readers_keep_raw_text() -> None:
     _, gbif = _by_name("gbif")
     _, rain = _by_name("open_meteo")
+    _, chirps = _by_name("chirps")
     _, spei = _by_name("spei")
 
     gbif_options = dict(reader_options(gbif))
@@ -93,6 +95,15 @@ def test_shipped_readers_keep_raw_text() -> None:
     assert rain.unpack_zip is False
     assert rain_options["multiLine"] == "true"
     assert rain_options["primitivesAsString"] == "true"
+
+    chirps_options = dict(reader_options(chirps))
+    assert chirps.format == "csv"
+    assert chirps.unpack_zip is False
+    assert chirps.suffixes == (".csv",)
+    assert chirps_options["sep"] == ","
+    assert chirps_options["header"] == "true"
+    assert chirps_options["inferSchema"] == "false"
+    assert source_directory(load_bronze_config(), chirps).endswith("/landing/chirps")
 
     spei_options = dict(reader_options(spei))
     assert spei_options["header"] == "true"
@@ -200,13 +211,15 @@ def test_metadata_names_clash_and_dataset_columns_do_not() -> None:
     )
 
 
-def test_repo_root_is_two_levels_above_the_notebook() -> None:
-    notebook = "/Users/example/wildlife-and-water/databricks/01_bronze"
-    root = Path("/Workspace/Users/example/wildlife-and-water")
-    assert repo_root_from_notebook(notebook) == root
-    assert repo_root_from_notebook("/Workspace" + notebook) == root
-    with pytest.raises(BronzeError, match="empty"):
-        repo_root_from_notebook("  ")
+def test_plan_keeps_a_new_chirps_csv() -> None:
+    config, source = _by_name("chirps")
+    folder = "/Volumes/wildlife_water/ingest/landing/chirps/southern-african-wetlands"
+    path = f"{folder}/monthly.csv"
+    plan = plan_source(config, source, [path, f"{folder}/notes.txt"], [])
+    assert plan.table == "wildlife_water.bronze.chirps"
+    assert plan.pending_zips == ()
+    assert plan.pending_direct == (path,)
+    assert plan.skipped == 0
 
 
 def test_stage_token_ignores_the_scheme() -> None:
