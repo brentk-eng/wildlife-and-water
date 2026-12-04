@@ -1,0 +1,120 @@
+# Wildlife & Water study frame.
+# Coordinates are WGS84 degrees. Boxes are tightened to wetland cores because
+# GBIF Anatidae downloads are very large. Each region comment says where the
+# box came from and what it deliberately leaves out.
+# See docs/decisions/0001-config-driven-regions.md.
+
+study_start_year: 2015
+
+species_groups:
+  # Amphibians. GBIF backbone order Anura, taxonKey 952.
+  - slug: anura
+    name: Amphibians
+    rank: order
+    scientific_name: Anura
+    gbif_taxon_key: 952
+  # Waterbirds (duck family). GBIF backbone family Anatidae, taxonKey 2986.
+  - slug: anatidae
+    name: Waterbirds
+    rank: family
+    scientific_name: Anatidae
+    gbif_taxon_key: 2986
+
+regions:
+  # Central Amazon white-water floodplain (várzea), not the whole basin
+  # (about 5 N–20 S, 79 W–48 W). West edge is Mamirauá Sustainable
+  # Development Reserve (Key Biodiversity Area 22212, centre near 2.45 S,
+  # 66.03 W). East edge is the lower floodplain at Santarém. Centroid is
+  # the Solimões–Negro confluence, the Meeting of the Waters.
+  - slug: amazon-basin
+    name: Amazon basin
+    bbox:
+      min_lon: -67.30
+      min_lat: -3.80
+      max_lon: -54.20
+      max_lat: -1.80
+    centroid:
+      lat: -3.13
+      lon: -59.90
+
+  # Doñana, the Odiel marshes, and Cádiz Bay: the main western Mediterranean
+  # wintering complex for Anatidae. Centroid is the Doñana LTSER point
+  # (36.97 N, 6.39 W). A box around the whole Mediterranean rim would take
+  # in most of southern Europe's duck records. Doñana faces the Atlantic;
+  # MedWet still treats it as a Mediterranean wetland.
+  - slug: mediterranean-wetlands
+    name: Mediterranean wetlands
+    bbox:
+      min_lon: -7.05
+      min_lat: 36.30
+      max_lon: -6.00
+      max_lat: 37.30
+    centroid:
+      lat: 36.97
+      lon: -6.39
+
+  # Okavango–Kwando–Linyanti–Chobe floodplains, not the whole of southern
+  # Africa. Centroid is Ramsar site 879 (Okavango Delta System), 19°17' S,
+  # 22°54' E. The west and south edges follow the 1996 Ramsar rectangle
+  # (21°45' E–23°53' E, 18°15' S–20°45' S); the east edge is extended to
+  # 25.20 E so the Chobe floodplain, linked by the Selinda spillway, is in.
+  - slug: southern-african-wetlands
+    name: Southern African wetlands
+    bbox:
+      min_lon: 21.75
+      min_lat: -20.75
+      max_lon: 25.20
+      max_lat: -17.70
+    centroid:
+      lat: -19.28
+      lon: 22.90
+
+  # Northern Murray–Darling breeding wetlands, not the east coast. The box
+  # covers Narran Lake Nature Reserve (Ramsar 995, 29°44' S, 147°26' E),
+  # the Macquarie Marshes (Ramsar 337, 30°45' S, 147°33' E; used as the
+  # centroid), and the Gwydir Wetlands (Ramsar 993, 29°15' S, 149°14' E).
+  # The Eastern Australian Waterbird Survey (Kingsford et al. 2020) samples
+  # about 2.7 million km² and would be dominated by coastal Anatidae records.
+  - slug: eastern-australia
+    name: Eastern Australia
+    bbox:
+      min_lon: 147.15
+      min_lat: -31.15
+      max_lon: 149.50
+      max_lat: -29.05
+    centroid:
+      lat: -30.75
+      lon: 147.55
+
+  # High-density core of the Prairie Pothole Region. The Mann 1974 outline
+  # (USGS ScienceBase 54aeaef2e4b0cdd4a5caedf1) has an envelope of about
+  # 40.8–55.6 N, 115.4–91.8 W, which includes Rocky Mountain foothills and
+  # Great Lakes forest. This box keeps the coteau and glaciated prairie.
+  # Centroid is on the Missouri Coteau in central North Dakota.
+  - slug: prairie-potholes
+    name: North American Prairie Potholes
+    bbox:
+      min_lon: -108.0
+      min_lat: 44.0
+      max_lon: -96.5
+      max_lat: 52.5
+    centroid:
+      lat: 48.2
+      lon: -102.3
+
+  # Tonle Sap floodplain, the Mekong floodplain downstream of Kratie, and
+  # the Mekong delta including the Ca Mau tip (about 8.6 N, 104.7 E). Tonle
+  # Sap open water is about 12.2–13.4 N, 103.5–104.6 E. Centroid is the
+  # Tonle Sap–Mekong confluence at Phnom Penh (about 11.56 N, 104.93 E),
+  # where the lake's flow reverses. The rectangle still clips the western
+  # edge of Ho Chi Minh City; the delta mouths reach about 106.8 E.
+  - slug: lower-mekong
+    name: Lower Mekong and Tonle Sap
+    bbox:
+      min_lon: 103.40
+      min_lat: 8.50
+      max_lon: 106.80
+      max_lat: 13.50
+    centroid:
+      lat: 11.56
+      lon: 104.93
