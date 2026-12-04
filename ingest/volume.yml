@@ -1,0 +1,13 @@
+# Unity Catalog volume that receives uploaded files.
+# Create these three objects in Databricks Free Edition before running the
+# plumbing workflow. `base_path` is a folder inside the volume, not a catalog
+# object; the uploader creates it. The smoke test writes under this folder so
+# it stays apart from later source files.
+# Override a name with DATABRICKS_CATALOG, DATABRICKS_SCHEMA, DATABRICKS_VOLUME,
+# or DATABRICKS_VOLUME_BASE_PATH. A blank variable keeps the value below.
+# See docs/decisions/0002-upload-via-files-api.md.
+
+catalog: wildlife_water
+schema: ingest
+volume: landing
+base_path: plumbing

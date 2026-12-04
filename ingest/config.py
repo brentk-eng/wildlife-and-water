@@ -1,18 +1,26 @@
-"""Load the study configuration from YAML.
+"""Load project configuration from YAML.
 
 Region boxes, species groups, and the study start year live in
 ``regions.yml`` (or another path passed to ``load_config``). This
 module checks that the file is safe to use as a query window: boxes are
 ordered, coordinates are on Earth, each centroid sits inside its box, and
 slugs are unique.
+
+The Unity Catalog volume that uploads write to lives in ``volume.yml``.
+``load_volume_config`` checks those names. A non-empty environment
+variable overrides the matching field.
 """
 
+import os
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "regions.yml"
+DEFAULT_VOLUME_CONFIG_PATH = Path(__file__).resolve().parent / "volume.yml"
 
 __all__ = [
     "BoundingBox",
@@ -21,12 +29,20 @@ __all__ = [
     "Region",
     "SpeciesGroup",
     "StudyConfig",
+    "VolumeConfig",
     "load_config",
+    "load_volume_config",
+    "relative_volume_parts",
 ]
+
+# Unity Catalog names: a letter or underscore, then letters, digits, underscores.
+_UC_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# One path segment inside a volume. Dots are allowed for file names.
+_VOLUME_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class ConfigError(ValueError):
-    """The study configuration is missing or inconsistent."""
+    """A config file is missing or inconsistent."""
 
 
 @dataclass(frozen=True)
@@ -67,21 +83,27 @@ class StudyConfig:
     regions: tuple[Region, ...]
 
 
+@dataclass(frozen=True)
+class VolumeConfig:
+    """Where uploaded files go inside Unity Catalog.
+
+    ``base_path`` is a folder inside the volume. An empty string means the
+    volume root.
+    """
+
+    catalog: str
+    schema: str
+    volume: str
+    base_path: str
+
+
 def load_config(path: Path | str | None = None) -> StudyConfig:
     """Load and validate the study configuration.
 
     ``path`` defaults to ``ingest/regions.yml`` next to this module.
     """
     config_path = DEFAULT_CONFIG_PATH if path is None else Path(path)
-    if not config_path.is_file():
-        raise ConfigError(f"Config file not found: {config_path}")
-
-    try:
-        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise ConfigError(f"Could not parse {config_path}: {exc}") from exc
-
-    root = _mapping(raw, "config root")
+    root = _read_yaml(config_path, "config root")
     species_groups = _species_groups(_required(root, "species_groups", "config"))
     regions = _regions(_required(root, "regions", "config"))
     return StudyConfig(
@@ -92,6 +114,59 @@ def load_config(path: Path | str | None = None) -> StudyConfig:
         species_groups=tuple(species_groups),
         regions=tuple(regions),
     )
+
+
+def load_volume_config(
+    path: Path | str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> VolumeConfig:
+    """Load the Unity Catalog volume that uploads write to.
+
+    ``path`` defaults to ``ingest/volume.yml``. When ``environ`` is omitted,
+    the process environment is used. A blank variable does not override the
+    file. The names are ``DATABRICKS_CATALOG``, ``DATABRICKS_SCHEMA``,
+    ``DATABRICKS_VOLUME``, and ``DATABRICKS_VOLUME_BASE_PATH``.
+    """
+    config_path = DEFAULT_VOLUME_CONFIG_PATH if path is None else Path(path)
+    root = _read_yaml(config_path, "volume config")
+    catalog = _uc_name(_required(root, "catalog", "volume config"), "catalog")
+    schema = _uc_name(_required(root, "schema", "volume config"), "schema")
+    volume = _uc_name(_required(root, "volume", "volume config"), "volume")
+    base_path = _base_path(_required(root, "base_path", "volume config"), "base_path")
+
+    env = os.environ if environ is None else environ
+    catalog = _override_uc_name(env, "DATABRICKS_CATALOG", catalog)
+    schema = _override_uc_name(env, "DATABRICKS_SCHEMA", schema)
+    volume = _override_uc_name(env, "DATABRICKS_VOLUME", volume)
+    base_path = _override_base_path(env, base_path)
+    return VolumeConfig(
+        catalog=catalog,
+        schema=schema,
+        volume=volume,
+        base_path=base_path,
+    )
+
+
+def relative_volume_parts(value: str, label: str) -> tuple[str, ...]:
+    """Split a path inside a volume.
+
+    Rejects absolute paths and ``.`` or ``..`` segments, so a relative name
+    cannot step out of the volume folder.
+    """
+    if "\\" in value:
+        raise ConfigError(f"{label} must use '/' as the separator")
+    if value.startswith("/"):
+        raise ConfigError(f"{label} must be a path inside the volume, not absolute")
+    parts = tuple(value.split("/"))
+    if any(part in ("", ".", "..") for part in parts):
+        raise ConfigError(f"{label} must not contain empty, '.', or '..' segments")
+    for part in parts:
+        if _VOLUME_PART.fullmatch(part) is None:
+            raise ConfigError(
+                f"{label} segment {part!r} may contain only letters, digits, "
+                "'.', '_', and '-'"
+            )
+    return parts
 
 
 def _species_groups(raw: object) -> list[SpeciesGroup]:
@@ -266,3 +341,61 @@ def _longitude(value: object, label: str) -> float:
     if not -180 <= number <= 180:
         raise ConfigError(f"{label} must be between -180 and 180, got {number}")
     return number
+
+
+def _read_yaml(path: Path, label: str) -> dict[str, object]:
+    if not path.is_file():
+        raise ConfigError(f"Config file not found: {path}")
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"Could not parse {path}: {exc}") from exc
+    return _mapping(raw, label)
+
+
+def _uc_name(value: object, label: str) -> str:
+    text = _text(value, label)
+    if _UC_NAME.fullmatch(text) is None:
+        raise ConfigError(
+            f"{label} must be a Unity Catalog name (a letter or underscore, "
+            f"then letters, digits, or underscores), got {text!r}"
+        )
+    return text
+
+
+def _base_path(value: object, label: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ConfigError(f"{label} must be a string, got {value!r}")
+    text = value.strip().strip("/")
+    if text == "":
+        return ""
+    if text == "Volumes" or text.startswith("Volumes/"):
+        raise ConfigError(f"{label} is a folder inside the volume, not a /Volumes path")
+    relative_volume_parts(text, label)
+    return text
+
+
+def _env_override(environ: Mapping[str, str], name: str) -> str | None:
+    raw = environ.get(name)
+    if raw is None:
+        return None
+    text = raw.strip()
+    if text == "":
+        return None
+    return text
+
+
+def _override_uc_name(environ: Mapping[str, str], name: str, current: str) -> str:
+    override = _env_override(environ, name)
+    if override is None:
+        return current
+    return _uc_name(override, name)
+
+
+def _override_base_path(environ: Mapping[str, str], current: str) -> str:
+    override = _env_override(environ, "DATABRICKS_VOLUME_BASE_PATH")
+    if override is None:
+        return current
+    return _base_path(override, "DATABRICKS_VOLUME_BASE_PATH")
