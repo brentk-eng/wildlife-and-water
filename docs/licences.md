@@ -54,3 +54,23 @@ ERA5 is the ECMWF reanalysis for the Copernicus Climate Change Service,
 https://doi.org/10.24381/cds.adbb2d47. The credit to put next to a figure
 is in the rainfall section of the README and is copied into each JSON
 file. The values are the grid cell at the region centroid.
+
+## CHIRPS
+
+The regional rainfall means are CHIRPS v3.0, the Climate Hazards Center
+Infrared Precipitation with Stations, monthly, at 0.05 degree. The
+files are read from https://data.chc.ucsb.edu/products/CHIRPS/v3.0/.
+
+Cite the dataset. The repository asks for the access date as well:
+
+Climate Hazards Center Infrared Precipitation with Stations version 3
+(CHIRPS3) Data Repository: https://doi.org/10.15780/G2JQ0P (2025).
+
+The version 3 paper is "The Climate Hazards Center Infrared
+Precipitation with Stations, Version 3." Scientific Data 13, 718
+(2026). https://doi.org/10.1038/s41597-026-07096-4
+
+CHIRPS3 is in the public domain. To the extent possible under the law,
+all copyright and related or neighboring rights in the dataset have
+been waived. This repository does not republish the GeoTIFF files. The
+values in the CSV are the mean of the cells inside each region box.

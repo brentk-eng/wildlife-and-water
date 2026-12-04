@@ -9,14 +9,15 @@ description = "Frogs and waterbirds in six wetland regions, set against rainfall
 readme = "README.md"
 requires-python = ">=3.11"
 # PyYAML loads the YAML config. databricks-sdk uploads files to a volume.
-# xarray, h5netcdf, and h5py read the SPEIbase NetCDF4 files. ruff and
-# pytest are dev-only.
+# xarray, h5netcdf, and h5py read the SPEIbase NetCDF4 files. rasterio
+# reads CHIRPS GeoTIFF windows. ruff and pytest are dev-only.
 dependencies = [
     "pyyaml>=6",
     "databricks-sdk>=0.72",
     "xarray>=2024.9",
     "h5netcdf>=1.3",
     "h5py>=3.10",
+    "rasterio>=1.3",
 ]
 
 [project.optional-dependencies]
