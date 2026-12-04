@@ -21,6 +21,7 @@ logs/
 # Python and Mac clutter
 .venv/
 __pycache__/
+*.egg-info/
 .DS_Store
 
 # large raw climate files

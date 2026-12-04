@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wildlife-and-water"
+version = "0.1.0"
+description = "Frogs and waterbirds in six wetland regions, set against rainfall and drought."
+readme = "README.md"
+requires-python = ">=3.11"
+# PyYAML is the one runtime dependency: the study frame is loaded from YAML.
+# ruff and pytest are dev-only.
+dependencies = [
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+[tool.setuptools.packages.find]
+include = ["ingest*"]
+
+[tool.setuptools.package-data]
+ingest = ["*.yml"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+src = ["."]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
