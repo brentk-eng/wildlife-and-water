@@ -8,7 +8,6 @@ from databricks.sdk.errors import NotFound, ResourceAlreadyExists
 
 from ingest.config import ConfigError, VolumeConfig, load_volume_config
 from ingest.upload import (
-    MAX_FILE_BYTES,
     UploadError,
     UploadResult,
     databricks_client,
@@ -32,6 +31,7 @@ def _clear_databricks_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "DATABRICKS_SCHEMA",
         "DATABRICKS_VOLUME",
         "DATABRICKS_VOLUME_BASE_PATH",
+        "DATABRICKS_VOLUME_MAX_FILE_BYTES",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -53,6 +53,7 @@ class FakeFiles:
         self.attempted: list[str] = []
         self.directories: list[str] = []
         self.metadata_calls: list[str] = []
+        self.streams: list[tuple[str, int | None, object]] = []
 
     def get_metadata(self, file_path: str) -> object:
         self.metadata_calls.append(file_path)
@@ -73,6 +74,10 @@ class FakeFiles:
         overwrite: bool | None = None,
     ) -> None:
         self.attempted.append(file_path)
+        position = contents.tell() if contents.seekable() else None
+        self.streams.append(
+            (type(contents).__name__, position, getattr(contents, "name", None))
+        )
         data = contents.read()
         if self.missing_volume:
             raise NotFound("volume not found")
@@ -82,12 +87,17 @@ class FakeFiles:
         self.existing.add(file_path)
 
 
-def _volume(base_path: str = "plumbing") -> VolumeConfig:
+def _volume(
+    base_path: str = "plumbing",
+    *,
+    max_file_bytes: int = 5 * 1024 * 1024 * 1024,
+) -> VolumeConfig:
     return VolumeConfig(
         catalog="wildlife_water",
         schema="ingest",
         volume="landing",
         base_path=base_path,
+        max_file_bytes=max_file_bytes,
     )
 
 
@@ -109,6 +119,7 @@ def test_shipped_volume_config_matches_the_documented_names() -> None:
     assert config.schema == "ingest"
     assert config.volume == "landing"
     assert config.base_path == "plumbing"
+    assert config.max_file_bytes == 5 * 1024 * 1024 * 1024
     assert volume_file_path(config, "plumbing_smoke.csv") == SAMPLE_REMOTE
 
 
@@ -137,7 +148,13 @@ def test_env_override_replaces_names_and_blank_does_not() -> None:
             "DATABRICKS_VOLUME_BASE_PATH": " ",
         }
     )
-    assert blank == VolumeConfig("wildlife_water", "ingest", "landing", "plumbing")
+    assert blank == VolumeConfig(
+        "wildlife_water",
+        "ingest",
+        "landing",
+        "plumbing",
+        5 * 1024 * 1024 * 1024,
+    )
 
 
 def test_hyphenated_catalog_name_is_rejected(tmp_path: Path) -> None:
@@ -169,7 +186,11 @@ def test_base_path_rejects_parent_segments(tmp_path: Path) -> None:
 def test_empty_base_path_is_the_volume_root(tmp_path: Path) -> None:
     path = tmp_path / "volume.yml"
     path.write_text(
-        "catalog: wildlife_water\nschema: ingest\nvolume: landing\nbase_path:\n",
+        "catalog: wildlife_water\n"
+        "schema: ingest\n"
+        "volume: landing\n"
+        "base_path:\n"
+        "max_file_bytes: 1024\n",
         encoding="utf-8",
     )
     config = load_volume_config(path, environ={})
@@ -321,17 +342,131 @@ def test_missing_volume_names_the_path(tmp_path: Path) -> None:
     assert files.uploads == []
 
 
-def test_rejects_a_file_over_the_small_file_limit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_configured_limit_allows_that_size_and_refuses_one_more_byte(
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr("ingest.upload.MAX_FILE_BYTES", 8)
-    source = _csv(tmp_path, "big.csv", b"123456789")
+    allowed = _csv(tmp_path, "exact.csv", b"12345")
     files = FakeFiles()
 
-    with pytest.raises(UploadError, match="small files"):
-        upload(source, config=_volume(), files=files)
+    results = upload(allowed, config=_volume(max_file_bytes=5), files=files)
+
+    assert results[0].skipped is False
+    assert files.uploads[0][2] == b"12345"
+
+    over = _csv(tmp_path, "over.csv", b"123456")
+    blocked = FakeFiles()
+    with pytest.raises(UploadError, match="max_file_bytes") as exc:
+        upload(over, config=_volume(max_file_bytes=5), files=blocked)
+    message = str(exc.value)
+    assert "6 bytes" in message
+    assert "DATABRICKS_VOLUME_MAX_FILE_BYTES" in message
+    assert blocked.uploads == []
+    assert blocked.attempted == []
+
+
+def test_max_file_bytes_comes_from_the_volume_file_and_the_env(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "volume.yml"
+    path.write_text(
+        "catalog: wildlife_water\n"
+        "schema: ingest\n"
+        "volume: landing\n"
+        "base_path: plumbing\n"
+        "max_file_bytes: 4096\n",
+        encoding="utf-8",
+    )
+
+    loaded = load_volume_config(path, environ={})
+    assert loaded.max_file_bytes == 4096
+
+    overridden = load_volume_config(
+        path, environ={"DATABRICKS_VOLUME_MAX_FILE_BYTES": "2048"}
+    )
+    assert overridden.max_file_bytes == 2048
+
+    blank = load_volume_config(path, environ={"DATABRICKS_VOLUME_MAX_FILE_BYTES": "  "})
+    assert blank.max_file_bytes == 4096
+
+
+def test_max_file_bytes_must_be_a_positive_integer(tmp_path: Path) -> None:
+    path = tmp_path / "volume.yml"
+    path.write_text(
+        "catalog: wildlife_water\n"
+        "schema: ingest\n"
+        "volume: landing\n"
+        "base_path: plumbing\n"
+        "max_file_bytes: 0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="max_file_bytes"):
+        load_volume_config(path, environ={})
+
+    with pytest.raises(ConfigError, match="DATABRICKS_VOLUME_MAX_FILE_BYTES"):
+        load_volume_config(environ={"DATABRICKS_VOLUME_MAX_FILE_BYTES": "nope"})
+
+
+def test_streams_a_big_file_from_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = b"abcdefghij" * 3000
+    source = _csv(tmp_path, "occurrences.zip", payload)
+    files = FakeFiles()
+
+    def refuse_read_bytes(self: Path, *args: object, **kwargs: object) -> bytes:
+        raise AssertionError(f"{self} was read into memory")
+
+    monkeypatch.setattr(Path, "read_bytes", refuse_read_bytes)
+    monkeypatch.setattr(Path, "read_text", refuse_read_bytes)
+
+    results = upload(
+        source,
+        config=_volume(max_file_bytes=len(payload)),
+        files=files,
+    )
+
+    remote = f"{PARENT}/occurrences.zip"
+    assert results == (
+        UploadResult(local_path=source, volume_path=remote, skipped=False),
+    )
+    assert files.uploads == [(remote, False, payload)]
+    kind, position, name = files.streams[0]
+    assert kind == "BufferedReader"
+    assert position == 0
+    assert Path(str(name)) == source
+
+
+def test_skips_an_existing_big_file_without_reading_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = b"x" * 20000
+    source = _csv(tmp_path, "occurrences.zip", payload)
+    remote = f"{PARENT}/occurrences.zip"
+    files = FakeFiles(existing={remote})
+    opened: list[Path] = []
+    real_open = Path.open
+
+    def spy_open(self: Path, *args: object, **kwargs: object):
+        opened.append(self)
+        return real_open(self, *args, **kwargs)
+
+    def refuse_read_bytes(self: Path, *args: object, **kwargs: object) -> bytes:
+        raise AssertionError(f"{self} was read into memory")
+
+    monkeypatch.setattr(Path, "open", spy_open)
+    monkeypatch.setattr(Path, "read_bytes", refuse_read_bytes)
+
+    results = upload(
+        source,
+        config=_volume(max_file_bytes=len(payload)),
+        files=files,
+    )
+
+    assert results[0].skipped is True
+    assert results[0].volume_path == remote
     assert files.uploads == []
-    assert MAX_FILE_BYTES == 5 * 1024 * 1024
+    assert files.attempted == []
+    assert opened == []
 
 
 def test_rejects_a_name_with_spaces(tmp_path: Path) -> None:
@@ -470,6 +605,28 @@ def test_main_prints_the_path_and_not_the_credentials(
     )
     assert "test-token" not in captured.out
     assert "example.cloud.databricks.com" not in captured.out
+
+
+def test_main_prints_the_size_before_a_large_upload(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class FakeClient:
+        def __init__(self, **_kwargs: str) -> None:
+            self.files = FakeFiles()
+
+    monkeypatch.setattr("ingest.upload.WorkspaceClient", FakeClient)
+    monkeypatch.setattr("ingest.upload._LARGE_FILE_NOTICE_BYTES", 4)
+    monkeypatch.setenv("DATABRICKS_HOST", "https://example.cloud.databricks.com")
+    monkeypatch.setenv("DATABRICKS_TOKEN", "test-token")
+    source = _csv(tmp_path, "note.csv", b"12345")
+
+    assert main([str(source)]) == 0
+
+    remote = "/Volumes/wildlife_water/ingest/landing/plumbing/note.csv"
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out == f"uploading 5 bytes to {remote}\nuploaded {remote}\n"
+    assert "test-token" not in captured.out
 
 
 def test_sample_fixture_is_marked_as_a_test_file() -> None:

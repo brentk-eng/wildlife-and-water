@@ -22,9 +22,9 @@ ingest/spei.yml       SPEIbase version, file URL, scales, and the test slice
 ingest/spei.py        monthly SPEI at each region centroid
 ingest/chirps.yml     CHIRPS v3 monthly GeoTIFF URL, file name, test slice
 ingest/chirps.py      monthly rainfall mean inside each region box
-ingest/volume.yml     Unity Catalog catalog, schema, volume, and folder
+ingest/volume.yml     Unity Catalog catalog, schema, volume, folder, size cap
 ingest/config.py      loads those files into typed objects and validates them
-ingest/upload.py      uploads a local file or a small directory to the volume
+ingest/upload.py      uploads a local file or directory to the volume
 ingest/bronze.py      table names, volume paths, and which files are not loaded
 databricks/bronze.yml catalog, schema, volume, and one source per table
 databricks/01_bronze.py
@@ -49,6 +49,7 @@ docs/decisions/0004-centroid-points-per-year.md
 docs/decisions/0005-spei-nearest-cell.md
 docs/decisions/0006-chirps-regional-mean.md
 docs/decisions/0007-bronze-skip-loaded-files.md
+docs/decisions/0008-stream-large-uploads.md
 docs/licences.md      SPEI, GBIF, Open-Meteo, and CHIRPS credits
 ```
 
@@ -63,8 +64,9 @@ drought client reads `ingest/spei.yml` for the SPEIbase URL and the time
 scales. The CHIRPS client reads `ingest/chirps.yml` for the monthly
 GeoTIFF URL and the file name. Why the boxes live in config is written
 up in `docs/decisions/0001-config-driven-regions.md`. Why the upload uses
-the SDK Files API is `docs/decisions/0002-upload-via-files-api.md`. Why
-the download uses the occurrence download API is
+the SDK Files API is `docs/decisions/0002-upload-via-files-api.md`. Why a
+large file is streamed is `docs/decisions/0008-stream-large-uploads.md`.
+Why the download uses the occurrence download API is
 `docs/decisions/0003-gbif-download-api.md`. Why rainfall is the centroid,
 one year at a time, is `docs/decisions/0004-centroid-points-per-year.md`.
 Why SPEI is the nearest cell, and why the NetCDF is deleted, is
@@ -449,10 +451,9 @@ after changing the start year or the SPEIbase URL.
 
 ### Upload the CSV
 
-The extract is small enough for the uploader in `ingest/upload.py`. The
-NetCDF is already gone, and that uploader refuses a file over 5 MiB, so
-the raw NetCDF cannot go through it. To put the CSVs in the volume, set
-the folder and run the same command as the plumbing check:
+The CSVs are what this step keeps. The NetCDF is already gone, so the
+upload sends the CSVs. To put them in the volume, set the folder and run
+the same command as the plumbing check:
 
 ```bash
 DATABRICKS_VOLUME_BASE_PATH=spei python -m ingest.upload data/spei
@@ -532,10 +533,9 @@ CHIRPS URL.
 
 ### Upload the CSV
 
-The extract is small enough for the uploader in `ingest/upload.py`.
-The GeoTIFF is already gone, and that uploader refuses a file over 5
-MiB, so the raw raster cannot go through it. To put the CSVs in the
-volume, set the folder and run the same command as the plumbing check:
+The CSVs are what this step keeps. The GeoTIFF is already gone, so the
+upload sends the CSVs. To put them in the volume, set the folder and run
+the same command as the plumbing check:
 
 ```bash
 DATABRICKS_VOLUME_BASE_PATH=chirps python -m ingest.upload data/chirps
@@ -576,9 +576,11 @@ DATABRICKS_VOLUME_BASE_PATH=chirps python -m ingest.upload data/chirps
 DATABRICKS_VOLUME_BASE_PATH=gbif python -m ingest.upload data/gbif
 ```
 
-The uploader skips a file that is already there. It refuses a file over
-5 MiB, so a large GBIF zip cannot use this uploader. A small test zip can.
-The GBIF folder also holds a manifest JSON and, while a download is still
+The uploader skips a file that is already there. A large file prints its
+size before the transfer. The cap is `max_file_bytes` in
+`ingest/volume.yml` (5 GiB). A file over that cap stops the run.
+`DATABRICKS_VOLUME_MAX_FILE_BYTES` overrides the cap when it is set. The
+GBIF folder also holds a manifest JSON and, while a download is still
 running, a pending JSON. Bronze does not load those.
 
 Open-Meteo writes JSON. SPEI and CHIRPS write CSV. GBIF writes a zip; the

@@ -7,8 +7,8 @@ ordered, coordinates are on Earth, each centroid sits inside its box, and
 slugs are unique.
 
 The Unity Catalog volume that uploads write to lives in ``volume.yml``.
-``load_volume_config`` checks those names. A non-empty environment
-variable overrides the matching field.
+``load_volume_config`` checks those names and the maximum file size. A
+non-empty environment variable overrides the matching field.
 
 GBIF download settings live in ``gbif.yml``. ``load_gbif_config`` checks
 the URL, the format, the poll backoff, and the test slice. Credentials
@@ -135,13 +135,15 @@ class VolumeConfig:
     """Where uploaded files go inside Unity Catalog.
 
     ``base_path`` is a folder inside the volume. An empty string means the
-    volume root.
+    volume root. ``max_file_bytes`` is the largest file the uploader will
+    send.
     """
 
     catalog: str
     schema: str
     volume: str
     base_path: str
+    max_file_bytes: int
 
 
 def load_config(path: Path | str | None = None) -> StudyConfig:
@@ -172,7 +174,8 @@ def load_volume_config(
     ``path`` defaults to ``ingest/volume.yml``. When ``environ`` is omitted,
     the process environment is used. A blank variable does not override the
     file. The names are ``DATABRICKS_CATALOG``, ``DATABRICKS_SCHEMA``,
-    ``DATABRICKS_VOLUME``, and ``DATABRICKS_VOLUME_BASE_PATH``.
+    ``DATABRICKS_VOLUME``, ``DATABRICKS_VOLUME_BASE_PATH``, and
+    ``DATABRICKS_VOLUME_MAX_FILE_BYTES``.
     """
     config_path = DEFAULT_VOLUME_CONFIG_PATH if path is None else Path(path)
     root = _read_yaml(config_path, "volume config")
@@ -180,17 +183,25 @@ def load_volume_config(
     schema = _uc_name(_required(root, "schema", "volume config"), "schema")
     volume = _uc_name(_required(root, "volume", "volume config"), "volume")
     base_path = _base_path(_required(root, "base_path", "volume config"), "base_path")
+    max_file_bytes = _positive_bytes(
+        _required(root, "max_file_bytes", "volume config"),
+        "max_file_bytes",
+    )
 
     env = os.environ if environ is None else environ
     catalog = _override_uc_name(env, "DATABRICKS_CATALOG", catalog)
     schema = _override_uc_name(env, "DATABRICKS_SCHEMA", schema)
     volume = _override_uc_name(env, "DATABRICKS_VOLUME", volume)
     base_path = _override_base_path(env, base_path)
+    max_file_bytes = _override_positive_bytes(
+        env, "DATABRICKS_VOLUME_MAX_FILE_BYTES", max_file_bytes
+    )
     return VolumeConfig(
         catalog=catalog,
         schema=schema,
         volume=volume,
         base_path=base_path,
+        max_file_bytes=max_file_bytes,
     )
 
 
@@ -453,6 +464,28 @@ def _override_base_path(environ: Mapping[str, str], current: str) -> str:
     if override is None:
         return current
     return _base_path(override, "DATABRICKS_VOLUME_BASE_PATH")
+
+
+def _positive_bytes(value: object, label: str) -> int:
+    if isinstance(value, str):
+        text = value.strip()
+        if re.fullmatch(r"[0-9]+", text) is None:
+            raise ConfigError(
+                f"{label} must be a positive integer number of bytes, got {value!r}"
+            )
+        number = int(text)
+    else:
+        number = _integer(value, label)
+    return _at_least(number, 1, label)
+
+
+def _override_positive_bytes(
+    environ: Mapping[str, str], name: str, current: int
+) -> int:
+    override = _env_override(environ, name)
+    if override is None:
+        return current
+    return _positive_bytes(override, name)
 
 
 @dataclass(frozen=True)
