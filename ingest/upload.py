@@ -7,7 +7,9 @@ destination; pass ``overwrite=True`` to replace it. Both modes are safe to
 run again.
 
 The Databricks SDK overwrites an existing file when ``overwrite`` is omitted.
-This module always passes the flag. A file larger than 5 MiB is refused.
+This module always passes the flag. A file over ``max_file_bytes`` in the
+volume config is refused. The open file is passed to ``files.upload``, which
+streams it and sends a large file in parts.
 """
 
 import argparse
@@ -28,8 +30,10 @@ from ingest.config import (
     relative_volume_parts,
 )
 
-# The plumbing upload is for a sample file or a handful of small files.
-MAX_FILE_BYTES = 5 * 1024 * 1024
+# Print a size line once a transfer is large enough to take a while.
+_LARGE_FILE_NOTICE_BYTES = 8 * 1024 * 1024
+_MIB = 1024 * 1024
+_GIB = 1024 * _MIB
 
 # /Volumes/<catalog>/<schema>/<volume> has this many slashes. A file sitting
 # on that root has no extra directory to create.
@@ -117,7 +121,7 @@ def upload(
         for local_path, relative in _local_files(Path(source))
     ]
     for local_path, _remote in planned:
-        _check_size(local_path)
+        _check_size(local_path, config.max_file_bytes)
 
     created: set[str] = set()
     results: list[UploadResult] = []
@@ -131,6 +135,7 @@ def upload(
         if parent is not None and parent not in created:
             _create_directory(files, parent)
             created.add(parent)
+        _note_large_file(local_path, remote)
         if _put_file(files, local_path, remote, overwrite=overwrite):
             results.append(
                 UploadResult(local_path=local_path, volume_path=remote, skipped=False)
@@ -147,8 +152,8 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry point for ``python -m ingest.upload``."""
     parser = argparse.ArgumentParser(
         description=(
-            "Upload a local file or a directory of small files to the "
-            "Unity Catalog volume in ingest/volume.yml."
+            "Upload a local file or directory to the Unity Catalog volume "
+            "in ingest/volume.yml."
         )
     )
     parser.add_argument(
@@ -213,13 +218,35 @@ def _local_files(source: Path) -> list[tuple[Path, str]]:
     return found
 
 
-def _check_size(path: Path) -> None:
+def _check_size(path: Path, limit: int) -> None:
     size = path.stat().st_size
-    if size > MAX_FILE_BYTES:
+    if size > limit:
         raise UploadError(
-            f"{path} is {size} bytes. This uploader is for small files "
-            f"(up to {MAX_FILE_BYTES} bytes)."
+            f"{path} is {size} bytes ({_format_bytes(size)}). "
+            f"The limit is {limit} bytes ({_format_bytes(limit)}), "
+            "from max_file_bytes in ingest/volume.yml. "
+            "Set DATABRICKS_VOLUME_MAX_FILE_BYTES to raise it."
         )
+
+
+def _note_large_file(path: Path, remote: str) -> None:
+    size = path.stat().st_size
+    if size < _LARGE_FILE_NOTICE_BYTES:
+        return
+    print(f"uploading {_format_bytes(size)} to {remote}", flush=True)
+
+
+def _format_bytes(size: int) -> str:
+    if size >= _GIB:
+        amount, unit = size / _GIB, "GiB"
+    elif size >= _MIB:
+        amount, unit = size / _MIB, "MiB"
+    else:
+        return f"{size} bytes"
+    text = f"{amount:.1f}"
+    if text.endswith(".0"):
+        text = text[:-2]
+    return f"{text} {unit}"
 
 
 def _file_exists(files: VolumeFiles, volume_path: str) -> bool:
@@ -252,7 +279,11 @@ def _put_file(
     *,
     overwrite: bool,
 ) -> bool:
-    """Upload one file. Return False when a skipped path already exists."""
+    """Upload one file. Return False when a skipped path already exists.
+
+    The open file is handed to the SDK as a stream. ``files.upload`` reads
+    it from disk, in one request or in parts.
+    """
     try:
         with local_path.open("rb") as contents:
             files.upload(remote_path, contents, overwrite=overwrite)

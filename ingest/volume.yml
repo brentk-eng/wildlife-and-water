@@ -3,11 +3,16 @@
 # plumbing workflow. `base_path` is a folder inside the volume, not a catalog
 # object; the uploader creates it. The smoke test writes under this folder so
 # it stays apart from later source files.
+# `max_file_bytes` is the largest file the uploader will send. 5368709120 is
+# 5 GiB, the Files API single-request ceiling, and above a GBIF backfill zip.
 # Override a name with DATABRICKS_CATALOG, DATABRICKS_SCHEMA, DATABRICKS_VOLUME,
-# or DATABRICKS_VOLUME_BASE_PATH. A blank variable keeps the value below.
-# See docs/decisions/0002-upload-via-files-api.md.
+# or DATABRICKS_VOLUME_BASE_PATH. Override the cap with
+# DATABRICKS_VOLUME_MAX_FILE_BYTES. A blank variable keeps the value below.
+# See docs/decisions/0002-upload-via-files-api.md and
+# docs/decisions/0008-stream-large-uploads.md.
 
 catalog: wildlife_water
 schema: ingest
 volume: landing
 base_path: plumbing
+max_file_bytes: 5368709120

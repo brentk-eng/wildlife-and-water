@@ -45,4 +45,7 @@ data. Pull-request CI stays the lint and unit tests, which mock the client.
 - The unit tests never open a network connection to Databricks.
 - A real upload still needs a volume and a personal access token. Those
   stay in Databricks and in GitHub Actions secrets, not in the repo.
+- Large files are covered in
+  `docs/decisions/0008-stream-large-uploads.md`. The size cap lives in
+  `ingest/volume.yml`, and the open file is streamed to the Files API.
 - This step does not create tables and does not run dbt.
