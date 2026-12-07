@@ -25,6 +25,10 @@ ingest/chirps.py      monthly rainfall mean inside each region box
 ingest/volume.yml     Unity Catalog catalog, schema, volume, and folder
 ingest/config.py      loads those files into typed objects and validates them
 ingest/upload.py      uploads a local file or a small directory to the volume
+ingest/bronze.py      table names, volume paths, and which files are not loaded
+databricks/bronze.yml catalog, schema, volume, and one source per table
+databricks/01_bronze.py
+                      notebook that appends those files to bronze tables
 fixtures/sample/plumbing_smoke.csv
                       a test file for the upload, not study data
 tests/test_config.py  loader tests, including bad boxes and duplicate slugs
@@ -34,6 +38,7 @@ tests/test_open_meteo.py
                       rainfall tests; Open-Meteo HTTP is mocked
 tests/test_spei.py    drought tests; SPEI HTTP is mocked, NetCDF is synthetic
 tests/test_chirps.py  rainfall-mean tests; CHIRPS HTTP is mocked, GeoTIFF is synthetic
+tests/test_bronze.py  bronze helper tests; Spark is not started
 pyproject.toml        Python 3.11+ metadata, ruff, and pytest
 .github/workflows/ci.yml
 .github/workflows/plumbing.yml
@@ -43,6 +48,7 @@ docs/decisions/0003-gbif-download-api.md
 docs/decisions/0004-centroid-points-per-year.md
 docs/decisions/0005-spei-nearest-cell.md
 docs/decisions/0006-chirps-regional-mean.md
+docs/decisions/0007-bronze-skip-loaded-files.md
 docs/licences.md      SPEI, GBIF, Open-Meteo, and CHIRPS credits
 ```
 
@@ -64,8 +70,9 @@ one year at a time, is `docs/decisions/0004-centroid-points-per-year.md`.
 Why SPEI is the nearest cell, and why the NetCDF is deleted, is
 `docs/decisions/0005-spei-nearest-cell.md`. Why CHIRPS is the mean of the
 box, and why the GeoTIFF is deleted, is
-`docs/decisions/0006-chirps-regional-mean.md`. The citations are in
-`docs/licences.md`.
+`docs/decisions/0006-chirps-regional-mean.md`. Why bronze skips a file it
+has already loaded is `docs/decisions/0007-bronze-skip-loaded-files.md`.
+The citations are in `docs/licences.md`.
 
 ## Run checks locally
 
@@ -453,7 +460,7 @@ DATABRICKS_VOLUME_BASE_PATH=spei python -m ingest.upload data/spei
 
 That needs the Databricks host and token from the setup section above.
 A second run skips files that are already in the volume. This does not
-create a table.
+create a table. The bronze notebook below reads the folder.
 
 ## CHIRPS ingest
 
@@ -536,4 +543,68 @@ DATABRICKS_VOLUME_BASE_PATH=chirps python -m ingest.upload data/chirps
 
 That needs the Databricks host and token from the setup section above.
 A second run skips files that are already in the volume. This does not
-create a table.
+create a table. The bronze notebook below reads the folder.
+
+## Bronze tables
+
+This step reads the files already in the volume and appends them to
+Delta tables, one table per source. It does not download anything, and
+it does not clean or cast the columns. Duplicates are left for silver.
+
+The notebook is `databricks/01_bronze.py`. The names it uses are in
+`databricks/bronze.yml`. A re-run skips a file whose path is already in
+the table. That choice is written up in
+`docs/decisions/0007-bronze-skip-loaded-files.md`.
+
+### Create the schema
+
+In Catalog, open the catalog from the setup section (`wildlife_water`
+unless you overrode it) and create a schema named `bronze`. The notebook
+does not create the catalog or the schema. The volume is the `landing`
+volume from that same setup. The notebook creates `bronze-stage` on that
+volume while it unpacks a GBIF zip, then removes the extract.
+
+### Put the files in the volume
+
+From the machine that has the downloads, with `DATABRICKS_HOST` and
+`DATABRICKS_TOKEN` set as in the setup section:
+
+```bash
+DATABRICKS_VOLUME_BASE_PATH=spei python -m ingest.upload data/spei
+DATABRICKS_VOLUME_BASE_PATH=open_meteo python -m ingest.upload data/open_meteo
+DATABRICKS_VOLUME_BASE_PATH=chirps python -m ingest.upload data/chirps
+DATABRICKS_VOLUME_BASE_PATH=gbif python -m ingest.upload data/gbif
+```
+
+The uploader skips a file that is already there. It refuses a file over
+5 MiB, so a large GBIF zip cannot use this uploader. A small test zip can.
+The GBIF folder also holds a manifest JSON and, while a download is still
+running, a pending JSON. Bronze does not load those.
+
+Open-Meteo writes JSON. SPEI and CHIRPS write CSV. GBIF writes a zip; the
+table inside it is tab-separated. The bronze load keeps every column,
+including GBIF `license` and `datasetKey`.
+
+### Run the notebook
+
+Add this repo as a Git folder in the workspace, or import the repo files
+and keep the same folders. Open `databricks/01_bronze` and run it on
+serverless compute.
+
+Leave the widgets blank to use `databricks/bronze.yml`. Set one only when
+a name in that file is not the name you created. Leave `project_root`
+blank when the notebook runs from the repo. Set it to the workspace path
+of the repo root if the notebook cannot see `ingest/`. Leave `config_path`
+blank to use `databricks/bronze.yml`.
+
+The tables are `wildlife_water.bronze.gbif`,
+`wildlife_water.bronze.open_meteo`, `wildlife_water.bronze.chirps`, and
+`wildlife_water.bronze.spei`. Each row has the file's own columns, plus
+`_ingested_at` and `_source_file`. For a CSV or a JSON file,
+`_source_file` is the path Spark read. For a GBIF zip, it is the path of
+the zip.
+
+Run the notebook again. Files already listed in `_source_file` are
+skipped. The tables are append-only. Uploading a new file and running
+the notebook again appends that file only. Replacing a file at the same
+path does not change the rows already loaded.
